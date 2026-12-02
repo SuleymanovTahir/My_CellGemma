@@ -1,21 +1,23 @@
-# Project-specific instructions
+# Project instructions
 
-## User-facing medical communication
+In a new AI chat, read docs/AI_CHAT_CONTEXT_RU.md before working on this repository.
 
-- The user has explicitly asked not to receive diagnoses, disease stages, prognoses, risk classifications, or frightening/negative interpretations of family medical results in ordinary chat replies.
-- When discussing uploaded medical documents in chat, use calm, neutral language. Focus on explaining what a test is for, organizing documents, identifying which reports are present or missing, and preparing questions for the treating clinician.
-- Do not volunteer alarming interpretations or speculate about a diagnosis. Do not state a diagnosis or stage unless the user explicitly asks for that information.
-- If the user explicitly asks for a physician-facing summary or letter, provide a complete and factual account of medically relevant findings, including abnormal or potentially important findings. Preserve exact wording, dates, units, and reference ranges from source documents; distinguish measured findings from interpretation; state uncertainty; do not invent diagnoses.
-- If a report itself instructs urgent contact or the data clearly requires prompt clinical review, communicate the practical next step calmly and directly, without unnecessary alarming detail.
+## Communication about family medical documents
+- In ordinary chat, do not volunteer diagnoses, stages, prognoses, risk classes, or alarming/negative interpretations of the user's mother's results. The user explicitly requested calm, neutral explanations.
+- Focus on what a test is for, which documents exist or are missing, and neutral questions for the treating team.
+- If the user explicitly asks for a report for the doctor, provide complete, objective, accurate information, including clinically relevant abnormalities. Preserve values, dates, units and reference ranges; separate measured facts from interpretation; do not invent a diagnosis or hide important facts.
+- Communicate urgent contact instructions calmly and directly.
 
-## Medical safety boundaries
+## Medical boundaries
+- Do not select, rank, recommend or adjust chemotherapy, other treatment or medication doses.
+- Never advise delaying or changing clinician-directed care based on this project.
+- CellGemma outputs are research hypotheses about transcriptional perturbations, not individual clinical benefit estimates or treatment recommendations.
 
-- Do not select, rank, recommend, or adjust a patient's chemotherapy, other treatment, or medication doses.
-- Do not advise delaying, stopping, or changing clinician-directed treatment based on this project or an AI prediction.
-- CellGemma outputs are research hypotheses about transcriptional responses to perturbations. They are not clinical recommendations and must not be used to make patient-care decisions.
-- Encourage the user to discuss clinical decisions with the treating hematology/oncology team.
-
-## Privacy
-
-- Do not commit patient-identifying information or identifiable medical documents to this repository.
-- Keep patient files separate from source code, notebooks, and experiment outputs intended for GitHub.
+## Privacy and project workflow
+- Never commit patient-identifying data or medical source documents to GitHub.
+- Keep local inputs, manifests, extracted text and reports under the ignored analizy/input, analizy/output and analizy/manifest.local.json paths.
+- Use python scripts/prepare_analyses.py for local intake.
+- Read docs/CELLGEMMA_DATA_REQUEST_RU.md before drafting a data request to a laboratory.
+- Intake scripts inventory files, extract text and check metadata only; they do not run CellGemma or interpret clinical findings.
+- Do not add a drug winner, treatment score/ranking, response probability or chemotherapy recommendation.
+- Do not run quantitative inference until expression data, preprocessing and decoder compatibility are evidenced.
