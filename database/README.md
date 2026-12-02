@@ -41,7 +41,7 @@ GitHub Actions Secrets не доступны локальному Python-про�
 Из корневой папки репозитория:
 
     source .venv/bin/activate
-    python -m pip install -r requirements.txt
+    python -m pip install "psycopg[binary]>=3.2,<4" "python-dotenv>=1.0,<2.0"
     python "скрипты/создать_структуру_баз.py"
 
 По умолчанию скрипт инициализирует обе базы последовательно.
