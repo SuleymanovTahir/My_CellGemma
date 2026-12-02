@@ -1,6 +1,9 @@
 # Project instructions
 
-In a new AI chat, read docs/AI_CHAT_CONTEXT_RU.md before working on this repository.
+In a new AI chat, read these files before working on this repository:
+- docs/AI_CHAT_CONTEXT_RU.md
+- docs/CELLGEMMA_DATA_REQUEST_RU.md
+- docs/CELLGEMMA_OUTPUT_GUIDE_RU.md
 
 ## Communication about family medical documents
 - In ordinary chat, do not volunteer diagnoses, stages, prognoses, risk classes, or alarming/negative interpretations of the user's mother's results. The user explicitly requested calm, neutral explanations.
