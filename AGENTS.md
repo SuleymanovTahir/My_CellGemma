@@ -1,6 +1,7 @@
 # Project instructions
 
 In a new AI chat, read these files before working on this repository:
+- docs/USER_REQUIREMENTS_RU.md
 - docs/AI_CHAT_CONTEXT_RU.md
 - docs/LAUNCH_RU.md
 - docs/CELLGEMMA_DATA_REQUEST_RU.md
@@ -16,6 +17,7 @@ In a new AI chat, read these files before working on this repository:
 - Do not select, rank, recommend or adjust chemotherapy, other treatment or medication doses.
 - Never advise delaying or changing clinician-directed care based on this project.
 - CellGemma outputs are research hypotheses about transcriptional perturbations, not individual clinical benefit estimates or treatment recommendations.
+- Do not recommend new invasive procedures or sequencing solely for this project. First establish which existing digital data are available.
 
 ## Privacy and project workflow
 - Never commit patient-identifying data or medical source documents to GitHub.
