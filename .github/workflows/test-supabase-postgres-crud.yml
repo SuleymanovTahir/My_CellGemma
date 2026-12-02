@@ -1,0 +1,126 @@
+name: Test Supabase PostgreSQL read/write
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-supabase-crud:
+    name: Test temporary table, insert, read and delete
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      SUPABASE_TEST_HOST: ${{ vars.SUPABASE_TEST_HOST }}
+      SUPABASE_TEST_PORT: ${{ vars.SUPABASE_TEST_PORT }}
+      SUPABASE_TEST_DATABASE: ${{ vars.SUPABASE_TEST_DATABASE }}
+      SUPABASE_TEST_USER: ${{ vars.SUPABASE_TEST_USER }}
+      SUPABASE_TEST_PASSWORD: ${{ secrets.SUPABASE_TEST_PASSWORD }}
+
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install PostgreSQL driver
+        run: python -m pip install --disable-pip-version-check "psycopg[binary]"
+
+      - name: Test Supabase database operations
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+
+          import psycopg
+
+          required = (
+              "SUPABASE_TEST_HOST",
+              "SUPABASE_TEST_PORT",
+              "SUPABASE_TEST_DATABASE",
+              "SUPABASE_TEST_USER",
+              "SUPABASE_TEST_PASSWORD",
+          )
+          missing = [name for name in required if not os.environ.get(name)]
+          if missing:
+              print("Missing GitHub Actions settings: " + ", ".join(missing))
+              sys.exit(1)
+
+          try:
+              with psycopg.connect(
+                  host=os.environ["SUPABASE_TEST_HOST"],
+                  port=int(os.environ["SUPABASE_TEST_PORT"]),
+                  dbname=os.environ["SUPABASE_TEST_DATABASE"],
+                  user=os.environ["SUPABASE_TEST_USER"],
+                  password=os.environ["SUPABASE_TEST_PASSWORD"],
+                  sslmode="require",
+                  connect_timeout=15,
+                  application_name="My_CellGemma Supabase temporary CRUD test",
+              ) as connection:
+                  with connection.cursor() as cursor:
+                      cursor.execute(
+                          """
+                          CREATE TEMPORARY TABLE cellgemma_connection_test (
+                              id INTEGER PRIMARY KEY,
+                              payload TEXT NOT NULL
+                          ) ON COMMIT DROP
+                          """
+                      )
+                      print("Temporary table creation: SUCCESS")
+
+                      cursor.execute(
+                          """
+                          INSERT INTO cellgemma_connection_test (id, payload)
+                          VALUES (%s, %s)
+                          RETURNING id, payload
+                          """,
+                          (1, "My_CellGemma Supabase connection test"),
+                      )
+                      inserted = cursor.fetchone()
+                      if inserted != (1, "My_CellGemma Supabase connection test"):
+                          raise RuntimeError("Inserted row did not match expected values")
+                      print("Test record insert: SUCCESS")
+
+                      cursor.execute(
+                          """
+                          SELECT id, payload
+                          FROM cellgemma_connection_test
+                          WHERE id = %s
+                          """,
+                          (1,),
+                      )
+                      selected = cursor.fetchone()
+                      if selected != inserted:
+                          raise RuntimeError("Selected row did not match inserted row")
+                      print("Test record read: SUCCESS")
+
+                      cursor.execute(
+                          """
+                          DELETE FROM cellgemma_connection_test
+                          WHERE id = %s
+                          RETURNING id
+                          """,
+                          (1,),
+                      )
+                      deleted = cursor.fetchone()
+                      if deleted != (1,):
+                          raise RuntimeError("Test record was not deleted")
+                      print("Test record delete: SUCCESS")
+
+                      cursor.execute("DROP TABLE cellgemma_connection_test")
+                      print("Temporary table removal: SUCCESS")
+
+              print("Supabase PostgreSQL read/write test: SUCCESS")
+              print("Only a temporary table was used; no permanent tables or data were changed.")
+          except Exception as exc:
+              print(
+                  "Supabase PostgreSQL read/write test: FAILED "
+                  f"({type(exc).__name__})."
+              )
+              print(
+                  "Review the Host, Port, Database, User and GitHub Secret. "
+                  "The test uses a temporary table and does not modify permanent data."
+              )
+              sys.exit(1)
+          PY
