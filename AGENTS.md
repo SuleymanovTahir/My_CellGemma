@@ -27,3 +27,5 @@ In a new AI chat, read these files before working on this repository:
 - Intake scripts inventory files, extract text and check metadata only; they do not run CellGemma or interpret clinical findings.
 - Do not add a drug winner, treatment score/ranking, response probability or chemotherapy recommendation.
 - Do not run quantitative inference until expression data, preprocessing and decoder compatibility are evidenced.
+
+- For future user-facing model reports, follow docs/RESEARCH_REPORT_FORMAT_RU.md: report research follow-up priority only, never recommend activating/suppressing a gene or choosing treatment; show confidence percentage only after independent matched-data calibration, otherwise state that it is not calculated.
