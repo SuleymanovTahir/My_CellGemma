@@ -2,6 +2,7 @@
 
 In a new AI chat, read these files before working on this repository:
 - docs/AI_CHAT_CONTEXT_RU.md
+- docs/LAUNCH_RU.md
 - docs/CELLGEMMA_DATA_REQUEST_RU.md
 - docs/CELLGEMMA_OUTPUT_GUIDE_RU.md
 

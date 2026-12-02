@@ -1,6 +1,6 @@
 # CellGemma — контекст проекта для нового AI-чата
 
-Прочитай этот файл и AGENTS.md перед работой. Не начинай с нуля и не додумывай отсутствующие данные.
+Прочитай этот файл, AGENTS.md и docs/LAUNCH_RU.md перед работой. Не начинай с нуля и не додумывай отсутствующие данные.
 
 ## Пользовательские предпочтения
 В обычном чате пользователь не хочет получать диагнозы, стадии, прогнозы, риск-классификации и пугающие/негативные интерпретации результатов матери. Общайся спокойно и нейтрально: объясняй назначение анализов, что уже есть/чего не хватает, помогай подготовить вопросы лечащей команде. Не сообщай диагноз или стадию, если пользователь сам прямо не попросил.
@@ -35,16 +35,24 @@ CBC/лейкоформула, мазок, иммунофенотипирован
 - scripts/extract_clinical_documents.py — извлечение текста из текстовых PDF, DOCX, XLSX, TXT/CSV; не OCR;
 - scripts/check_cellgemma_ready.py — metadata gate, не запускает модель и не обрабатывает матрицу;
 - scripts/prepare_analyses.py — запускает всё выше.
-Установка и запуск из корня:
+Полная пошаговая инструкция Terminal/Finder — docs/LAUNCH_RU.md. Краткий запуск на Mac из существующего клона:
 ```bash
+cd ~/cellgemma-m4
+git switch cellgemma-local-m4
+git pull --ff-only origin cellgemma-local-m4
+if [ ! -d .venv ]; then python3 -m venv .venv; fi
+source .venv/bin/activate
 python -m pip install -r requirements-intake.txt
+mkdir -p analizy/input/clinical analizy/input/transcriptomics analizy/output
 python scripts/prepare_analyses.py
+open analizy/output
 ```
+Если проект ещё не клонирован, см. docs/LAUNCH_RU.md. Отдельно для ручного демонстрационного notebook: `jupyter lab docs/notebooks/cellgemma-inference-m4.ipynb`. Это не запускает анализ пользовательских файлов.
 Статус PREFLIGHT_FIELDS_COMPLETE_REQUIRES_HUMAN_RESEARCH_REVIEW означает только заполненные поля metadata, а не биологическую или клиническую валидацию. Текущий комплект не выполняет patient-sample inference.
 
 ## Техническое состояние
 MacBook Air M4, 16 GB unified memory. Ранее проверялись MLX 0.32.5, mlx-lm 0.32.2, PyTorch 2.11.0/MPS. Для локального теста применялась сторонняя 4-bit конверсия bsisduck/cellgemma-e4b-mlx-4bit, основанная на google/cellgemma-e4b; это не официальный BF16 checkpoint и биологическая эквивалентность конверсии не подтверждена.
-Tahoe decoder/controls использовались для демонстрации Panobinostat на публичной Tahoe control cell, не на образце пациента. Генерация 8192 токенов остановилась по лимиту (finish_reason=length), ответ неполный и имел повторы. Файлы results/ — технический демонстрационный эксперимент, а не пациентский или клинический результат.
+Tahoe decoder/controls использовались для демонстрации Panobinostat на публичной Tahoe control cell, не на образце пациента. Генерация 8192 токенов остановилась по лимиту (finish_reason=length), ответ неполный и имел повторы. Старые тестовые CSV/TXT результаты из results/ удалены. В results/ оставлены README и правила Git ignore; будущие generated results не коммитятся.
 
 ## Правила
 1. Изучай реальные файлы и метаданные; не угадывай counts, gene IDs, cell labels, assay и normalization.
