@@ -1,0 +1,83 @@
+name: Check Supabase PostgreSQL connection
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check-supabase:
+    name: Test Supabase connection
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      SUPABASE_TEST_HOST: ${{ vars.SUPABASE_TEST_HOST }}
+      SUPABASE_TEST_PORT: ${{ vars.SUPABASE_TEST_PORT }}
+      SUPABASE_TEST_DATABASE: ${{ vars.SUPABASE_TEST_DATABASE }}
+      SUPABASE_TEST_USER: ${{ vars.SUPABASE_TEST_USER }}
+      SUPABASE_TEST_PASSWORD: ${{ secrets.SUPABASE_TEST_PASSWORD }}
+
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PostgreSQL driver
+        run: python -m pip install --disable-pip-version-check "psycopg[binary]"
+
+      - name: Verify Supabase connection
+        run: |
+          python - <<'PY'
+          import os
+          import sys
+
+          import psycopg
+
+          required = (
+              "SUPABASE_TEST_HOST",
+              "SUPABASE_TEST_PORT",
+              "SUPABASE_TEST_DATABASE",
+              "SUPABASE_TEST_USER",
+              "SUPABASE_TEST_PASSWORD",
+          )
+          missing = [name for name in required if not os.environ.get(name)]
+          if missing:
+              print("Missing GitHub Actions settings: " + ", ".join(missing))
+              sys.exit(1)
+
+          try:
+              with psycopg.connect(
+                  host=os.environ["SUPABASE_TEST_HOST"],
+                  port=int(os.environ["SUPABASE_TEST_PORT"]),
+                  dbname=os.environ["SUPABASE_TEST_DATABASE"],
+                  user=os.environ["SUPABASE_TEST_USER"],
+                  password=os.environ["SUPABASE_TEST_PASSWORD"],
+                  sslmode="require",
+                  connect_timeout=15,
+                  application_name="My_CellGemma GitHub Actions connection check",
+              ) as connection:
+                  with connection.cursor() as cursor:
+                      cursor.execute(
+                          "SELECT current_database(), current_user, now()"
+                      )
+                      database, username, server_time = cursor.fetchone()
+
+              print("Supabase PostgreSQL connection: SUCCESS")
+              print(f"Database: {database}")
+              print(f"User: {username}")
+              print(f"Server time: {server_time.isoformat()}")
+              print("No tables or records were created or modified.")
+          except Exception as exc:
+              print(
+                  "Supabase PostgreSQL connection: FAILED "
+                  f"({type(exc).__name__})."
+              )
+              print(
+                  "Check the Host, Port, Database, User and password "
+                  "in GitHub Variables/Secrets, and confirm the Supabase "
+                  "project is running."
+              )
+              sys.exit(1)
+          PY
