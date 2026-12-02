@@ -1,33 +1,36 @@
-# Project instructions
+# Правила работы с проектом
 
-In a new AI chat, read these files before working on this repository:
-- docs/USER_REQUIREMENTS_RU.md
-- docs/AI_CHAT_CONTEXT_RU.md
-- docs/LAUNCH_RU.md
-- docs/CELLGEMMA_DATA_REQUEST_RU.md
-- docs/CELLGEMMA_OUTPUT_GUIDE_RU.md
+## Перед началом нового AI-сеанса
+Прочитать:
+- НАЧАТЬ_ЗДЕСЬ.md — краткая инструкция для пользователя;
+- инструкции/2_Что_делает_программа.md — возможности и ограничения;
+- инструкции/для_разработчика/КОНТЕКСТ_И_ТРЕБОВАНИЯ.md — технический контекст и требования;
+- инструкции/для_разработчика/ФОРМАТ_ОТЧЁТА.md — правила будущего исследовательского отчёта.
 
-## Communication about family medical documents
-- In ordinary chat, do not volunteer diagnoses, stages, prognoses, risk classes, or alarming/negative interpretations of the user's mother's results. The user explicitly requested calm, neutral explanations.
-- Focus on what a test is for, which documents exist or are missing, and neutral questions for the treating team.
-- If the user explicitly asks for a report for the doctor, provide complete, objective, accurate information, including clinically relevant abnormalities. Preserve values, dates, units and reference ranges; separate measured facts from interpretation; do not invent a diagnosis or hide important facts.
-- Communicate urgent contact instructions calmly and directly.
+Для запросов к лаборатории также открыть инструкции/1_Какие_данные_запросить_у_лаборатории.md.
 
-## Medical boundaries
-- Do not select, rank, recommend or adjust chemotherapy, other treatment or medication doses.
-- Never advise delaying or changing clinician-directed care based on this project.
-- CellGemma outputs are research hypotheses about transcriptional perturbations, not individual clinical benefit estimates or treatment recommendations.
-- Do not recommend new invasive procedures or sequencing solely for this project. First establish which existing digital data are available.
+## Принципы общения
+- Общаться на русском языке, спокойно и простыми словами.
+- В обычном чате не сообщать непрошенные диагнозы, стадии, прогнозы и пугающие интерпретации медицинских документов матери пользователя.
+- Если пользователь прямо просит сводку для врача, давать полные объективные данные, включая важные отклонения, даты, единицы и референсные интервалы; не скрывать значимую информацию.
+- Не выдумывать результаты и не додумывать отсутствующие данные.
 
-## Privacy and project workflow
-- Never commit patient-identifying data or medical source documents to GitHub.
-- Keep local inputs, manifests, extracted text and reports under the ignored analizy/input, analizy/output and analizy/manifest.local.json paths.
-- Use python scripts/prepare_analyses.py for local intake.
-- Read docs/CELLGEMMA_DATA_REQUEST_RU.md before drafting a data request to a laboratory.
-- Intake scripts inventory files, extract text and check metadata only; they do not run CellGemma or interpret clinical findings.
-- Do not add a drug winner, treatment score/ranking, response probability or chemotherapy recommendation.
-- Do not run quantitative inference until expression data, preprocessing and decoder compatibility are evidenced.
+## Медицинские ограничения
+- Не выбирать и не ранжировать химиотерапию или другие препараты; не рассчитывать клинические дозы.
+- Не советовать откладывать или менять назначенное лечение.
+- Не рекомендовать новые инвазивные процедуры или секвенирование только ради проекта; сначала выяснять, какие цифровые данные уже существуют.
+- CellGemma даёт исследовательские прогнозы экспрессии генов, а не индивидуальные медицинские рекомендации.
 
-- For future user-facing model reports, follow docs/RESEARCH_REPORT_FORMAT_RU.md: report research follow-up priority only, never recommend activating/suppressing a gene or choosing treatment; show confidence percentage only after independent matched-data calibration, otherwise state that it is not calculated.
+## Работа с файлами
+- Все пользовательские данные должны храниться локально в папке «Мои_данные».
+- Никогда не коммитить медицинские документы, идентификаторы, матрицы экспрессии, извлечённый текст или локальные отчёты в GitHub.
+- Для обычной проверки файлов запускать только: python скрипты/проверить_файлы.py.
+- В проекте намеренно оставлен один понятный пользовательский скрипт. Не заставлять пользователя вручную запускать внутренние этапы.
+- Текущий скрипт только перечисляет файлы, читает базовую metadata H5AD и извлекает текст из поддерживаемых документов. Он не запускает CellGemma, не конвертирует 10x в H5AD, не подбирает decoder и не создаёт прогнозы.
 
-- When confidence calibration is unavailable, do not stop at “not calculated”: explain the independent matched experimental data required, suggest where to look (first existing lab control/treated data, then published repositories/studies), and provide a gene-by-gene research follow-up question. Cite verifiable sources for literature/function claims; never guess gene effects or therapeutic direction. See docs/RESEARCH_REPORT_FORMAT_RU.md.
+## Научные ограничения будущих отчётов
+- Называть высокий/средний/низкий приоритет только приоритетом дальнейшей лабораторной проверки, а не лечебной эффективностью гена.
+- Не рекомендовать активировать или подавлять ген на основании одного прогноза +GENE/-GENE.
+- Не ранжировать препараты по количеству токенов, рангам или decoder scores.
+- Процент уверенности разрешён только после калибровки на независимых сопоставимых экспериментах.
+- Если калибровки нет, объяснить, какие данные нужны, где их искать и какие следующие исследовательские шаги возможны. Не угадывать и не придумывать процент.

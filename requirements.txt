@@ -1,0 +1,7 @@
+anndata
+h5py
+numpy
+scipy
+pypdf
+python-docx
+openpyxl
