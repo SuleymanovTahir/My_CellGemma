@@ -231,7 +231,11 @@ def initialize_target(label: str, kwargs: dict[str, Any]) -> bool:
             "connect_timeout": 20,
             "application_name": APP_NAME,
         }
-        connection = psycopg.connect(**kwargs)
+        conninfo = kwargs.pop("conninfo", None)
+        if conninfo:
+            connection = psycopg.connect(conninfo, **kwargs)
+        else:
+            connection = psycopg.connect(**kwargs)
         identity = connection.execute(
             "SELECT current_database(), current_user"
         ).fetchone()
