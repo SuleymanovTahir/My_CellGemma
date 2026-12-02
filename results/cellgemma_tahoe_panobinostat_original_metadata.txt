@@ -1,0 +1,15 @@
+Model: bsisduck/cellgemma-e4b-mlx-4bit
+Original checkpoint: google/cellgemma-e4b
+Decoder: google/cellgemma-e4b / tahoe
+Drug: Panobinostat
+Concentration: 0.5 uM (demonstration only)
+Generation limit: 8192
+Finish reason: length
+Completeness: truncated
+Generated tokens: 8192
+Generation speed: 25.197412382411674
+Peak MLX memory: 5.250626758
+UP occurrences: 2048
+DOWN occurrences: 2048
+Unique UP: 1723
+Unique DOWN: 1488

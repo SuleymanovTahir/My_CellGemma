@@ -1,0 +1,9 @@
+Model: bsisduck/cellgemma-e4b-mlx-4bit
+Decoder: google/cellgemma-e4b / tahoe
+Drug: Panobinostat
+Concentration: 0.5 uM (demonstration only)
+Generation limit: 8192 tokens
+Finish reason: length
+Generation completeness: truncated at token limit
+Unique UP genes: 1723
+Unique DOWN genes: 1488
