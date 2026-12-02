@@ -29,3 +29,5 @@ In a new AI chat, read these files before working on this repository:
 - Do not run quantitative inference until expression data, preprocessing and decoder compatibility are evidenced.
 
 - For future user-facing model reports, follow docs/RESEARCH_REPORT_FORMAT_RU.md: report research follow-up priority only, never recommend activating/suppressing a gene or choosing treatment; show confidence percentage only after independent matched-data calibration, otherwise state that it is not calculated.
+
+- When confidence calibration is unavailable, do not stop at “not calculated”: explain the independent matched experimental data required, suggest where to look (first existing lab control/treated data, then published repositories/studies), and provide a gene-by-gene research follow-up question. Cite verifiable sources for literature/function claims; never guess gene effects or therapeutic direction. See docs/RESEARCH_REPORT_FORMAT_RU.md.
