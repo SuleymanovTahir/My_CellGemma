@@ -68,7 +68,13 @@ def _read_10x_feature_types(path: Path) -> list[str]:
     return sorted(feature_types)
 
 
-def validate_10x_files(matrix_path: Path, features_path: Path, barcodes_path: Path) -> dict[str, Any]:
+def validate_10x_files(
+    matrix_path: Path,
+    features_path: Path,
+    barcodes_path: Path,
+    *,
+    matrix_scale: str = "unknown",
+) -> dict[str, Any]:
     """Stream-check 10x files; use a disk-backed index to reject duplicate coordinates."""
     features = _read_identifier_file(features_path, features=True)
     barcodes = _read_identifier_file(barcodes_path, features=False)
@@ -171,6 +177,13 @@ def validate_10x_files(matrix_path: Path, features_path: Path, barcodes_path: Pa
                             raise ValueError(
                                 f"Найдено отрицательное или нечисловое значение около строки {line_number}."
                             )
+                        if matrix_scale == "raw_umi_counts" and not math.isclose(
+                            value, round(value), rel_tol=0.0, abs_tol=1e-8
+                        ):
+                            raise ValueError(
+                                "Для шкалы raw UMI/counts MatrixMarket содержит дробные значения. "
+                                "Проверь у лаборатории, действительно ли это исходные counts."
+                            )
                     elif value < 0:
                         raise ValueError(f"Найдено отрицательное значение около строки {line_number}.")
 
@@ -198,6 +211,8 @@ def validate_10x_files(matrix_path: Path, features_path: Path, barcodes_path: Pa
         "cells": n_barcodes,
         "nonzero_entries": declared_nnz,
         "matrix_format": "MatrixMarket coordinate general",
+        "matrix_numeric_type": numeric_type,
+        "matrix_scale_checked": matrix_scale,
         "features_unique": True,
         "barcodes_unique": True,
         "feature_types": feature_types,
