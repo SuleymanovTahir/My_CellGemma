@@ -557,6 +557,33 @@ jobs:
                   f"Batch parameters change did not invalidate run: {invalidated_batch_run}"
               )
 
+              # A change in a sample QC decision invalidates approved results.
+              run7 = connection.execute(
+                  """
+                  INSERT INTO cellgemma.analysis_runs (condition_id, attempt_number)
+                  VALUES (%s, 7)
+                  RETURNING run_id
+                  """,
+                  (condition_id,),
+              ).fetchone()[0]
+              approve_fixture_run(run7, 'a')
+              connection.execute(
+                  """
+                  UPDATE cellgemma.dataset_qc_checks
+                  SET status = 'warning',
+                      details = jsonb_build_object('reason', 'updated qc assessment')
+                  WHERE dataset_id = %s AND check_name = 'CI intake check'
+                  """,
+                  (dataset_id,),
+              )
+              invalidated_qc_run = connection.execute(
+                  "SELECT result_fingerprint, is_complete FROM cellgemma.analysis_runs WHERE run_id = %s",
+                  (run7,),
+              ).fetchone()
+              assert invalidated_qc_run == (None, False), (
+                  f"QC change did not invalidate run: {invalidated_qc_run}"
+              )
+
               # finish_reason=length can never be persisted as a completed response.
               run4 = connection.execute(
                   """
