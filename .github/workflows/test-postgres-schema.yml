@@ -474,6 +474,89 @@ jobs:
                   f"Run metadata change did not invalidate run: {invalidated_metadata_run}"
               )
 
+              def approve_fixture_run(fixture_run_id, fingerprint_char):
+                  fingerprint = fingerprint_char * 64
+                  connection.execute(
+                      """
+                      INSERT INTO cellgemma.analysis_run_validations
+                          (run_id, validation_kind, validation_round, status, validator_version, checks)
+                      VALUES
+                          (%s, 'parser_consistency', 1, 'passed', 'parser-v1',
+                           jsonb_build_object('independent', TRUE, 'result_sha256', %s, 'validator_sha256', repeat('1', 64))),
+                          (%s, 'parser_consistency', 2, 'passed', 'parser-v2',
+                           jsonb_build_object('independent', TRUE, 'result_sha256', %s, 'validator_sha256', repeat('2', 64))),
+                          (%s, 'decoder_consistency', 1, 'passed', 'decoder-v1',
+                           jsonb_build_object('independent', TRUE, 'result_sha256', %s, 'validator_sha256', repeat('3', 64))),
+                          (%s, 'decoder_consistency', 2, 'passed', 'decoder-v2',
+                           jsonb_build_object('independent', TRUE, 'result_sha256', %s, 'validator_sha256', repeat('4', 64)))
+                      """,
+                      (
+                          fixture_run_id, fingerprint, fixture_run_id, fingerprint,
+                          fixture_run_id, fingerprint, fixture_run_id, fingerprint,
+                      ),
+                  )
+                  connection.execute(
+                      """
+                      UPDATE cellgemma.analysis_runs
+                      SET status = 'completed', is_complete = TRUE,
+                          response_validation_status = 'valid',
+                          numeric_reconstruction_status = 'available',
+                          decoder_compatibility_status = 'compatible',
+                          finish_reason = 'stop', model_name = 'ci-model',
+                          model_revision = 'ci-revision'
+                      WHERE run_id = %s
+                      """,
+                      (fixture_run_id,),
+                  )
+                  connection.execute(
+                      "UPDATE cellgemma.analysis_runs SET result_fingerprint = %s WHERE run_id = %s",
+                      (fingerprint, fixture_run_id),
+                  )
+
+              # Editing sample/lab metadata invalidates every run based on that sample.
+              run5 = connection.execute(
+                  """
+                  INSERT INTO cellgemma.analysis_runs (condition_id, attempt_number)
+                  VALUES (%s, 5)
+                  RETURNING run_id
+                  """,
+                  (condition_id,),
+              ).fetchone()[0]
+              approve_fixture_run(run5, 'e')
+              connection.execute(
+                  "UPDATE cellgemma.datasets SET method_description = 'changed lab method' WHERE dataset_id = %s",
+                  (dataset_id,),
+              )
+              invalidated_dataset_run = connection.execute(
+                  "SELECT result_fingerprint, is_complete FROM cellgemma.analysis_runs WHERE run_id = %s",
+                  (run5,),
+              ).fetchone()
+              assert invalidated_dataset_run == (None, False), (
+                  f"Dataset metadata change did not invalidate run: {invalidated_dataset_run}"
+              )
+
+              # Editing shared experimental/model parameters invalidates the batch's runs.
+              run6 = connection.execute(
+                  """
+                  INSERT INTO cellgemma.analysis_runs (condition_id, attempt_number)
+                  VALUES (%s, 6)
+                  RETURNING run_id
+                  """,
+                  (condition_id,),
+              ).fetchone()[0]
+              approve_fixture_run(run6, 'f')
+              connection.execute(
+                  "UPDATE cellgemma.analysis_batches SET shared_parameters = jsonb_build_object('temperature', 0.2) WHERE batch_id = %s",
+                  (batch_id,),
+              )
+              invalidated_batch_run = connection.execute(
+                  "SELECT result_fingerprint, is_complete FROM cellgemma.analysis_runs WHERE run_id = %s",
+                  (run6,),
+              ).fetchone()
+              assert invalidated_batch_run == (None, False), (
+                  f"Batch parameters change did not invalidate run: {invalidated_batch_run}"
+              )
+
               # finish_reason=length can never be persisted as a completed response.
               run4 = connection.execute(
                   """
