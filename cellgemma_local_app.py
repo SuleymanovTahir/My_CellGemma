@@ -1360,59 +1360,141 @@ def page_history() -> None:
 
 
 def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
-    params: tuple = ()
+    """Return only leaf attempts whose persisted rows reproduce the approved SHA-256."""
     filter_sql = ""
+    params: tuple = ()
     if batch_id is not None:
         filter_sql = "AND b.batch_id = %s"
         params = (batch_id,)
-    return query_all(
-        f"""
-        SELECT r.run_id, r.condition_id, r.attempt_number, r.input_tokens,
-               r.generated_tokens, r.max_new_tokens, r.finish_reason,
-               r.source_fingerprint, r.source_scale, r.mean_global_dataset,
-               r.decoder_name, r.decoder_revision, r.model_name, r.model_revision,
-               r.prompt_template_id, r.model_parameters, r.result_fingerprint,
-               d.dataset_id, c.compound_name_snapshot, c.smiles_snapshot,
-               c.concentration_value, c.concentration_unit,
-               b.batch_id, b.batch_name, d.display_name AS dataset_name,
-               d.organism, d.tissue, d.method_description, d.processing_description,
-               d.control_sample_available, d.control_sample_description,
-               d.normalization_method
-        FROM cellgemma.analysis_runs r
-        JOIN cellgemma.batch_conditions c USING (condition_id)
-        JOIN cellgemma.analysis_batches b USING (batch_id)
-        JOIN cellgemma.datasets d USING (dataset_id)
-        WHERE r.status = 'completed'
-          AND r.is_complete = TRUE
-          AND r.response_validation_status = 'valid'
-          AND r.numeric_reconstruction_status = 'available'
-          AND r.decoder_compatibility_status = 'compatible'
-          AND r.result_fingerprint IS NOT NULL
-          AND EXISTS (
-              SELECT 1
-              FROM cellgemma.analysis_run_validations v
-              WHERE v.run_id = r.run_id
-              GROUP BY v.run_id
-              HAVING COUNT(*) FILTER (
-                  WHERE v.status = 'passed' AND v.validation_round IN (1, 2)
-              ) = 4
-              AND COUNT(DISTINCT v.validation_kind) = 2
-              AND COUNT(DISTINCT v.validation_kind || ':' || v.validator_version) = 4
-              AND COUNT(DISTINCT v.checks->>'result_sha256') = 1
-              AND COUNT(*) FILTER (
-                  WHERE v.checks->>'result_sha256' = r.result_fingerprint
-              ) = 4
-              AND COUNT(*) FILTER (
-                  WHERE v.checks->>'independent' = 'true'
-                    AND (v.discrepancies = '[]'::jsonb)
-                    AND length(COALESCE(v.checks->>'validator_sha256', '')) = 64
-              ) = 4
-          )
-          {filter_sql}
-        ORDER BY r.created_at
-        """,
-        params,
-    )
+
+    eligible: list[dict] = []
+    with local_db_connection() as conn:
+        with conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            candidates = conn.execute(
+                f"""
+                SELECT
+                    r.run_id, r.condition_id, r.attempt_number, r.retry_of_run_id,
+                    r.input_tokens, r.generated_tokens, r.max_new_tokens, r.finish_reason,
+                    r.status, r.is_complete, r.response_validation_status,
+                    r.numeric_reconstruction_status, r.decoder_compatibility_status,
+                    r.source_fingerprint, r.source_scale, r.mean_global_dataset,
+                    r.decoder_name, r.decoder_revision, r.model_name, r.model_revision,
+                    r.prompt_template_id, r.prompt_text, r.prompt_sha256,
+                    r.model_parameters, r.raw_model_response, r.metadata AS run_metadata,
+                    r.result_fingerprint,
+                    c.exact_prompt_inputs, c.condition_type, c.compound_name_snapshot,
+                    c.smiles_snapshot, c.concentration_value, c.concentration_unit,
+                    b.batch_id, b.batch_name, d.dataset_id,
+                    d.display_name AS dataset_name, d.file_sha256 AS dataset_file_sha256,
+                    d.source_type AS dataset_source_type, d.organism, d.tissue,
+                    d.method_description, d.processing_description,
+                    d.control_sample_available, d.control_sample_description,
+                    d.normalization_method, d.assay, d.platform, d.pipeline_name,
+                    d.pipeline_version, d.gene_identifier_namespace
+                FROM cellgemma.analysis_runs r
+                JOIN cellgemma.batch_conditions c USING (condition_id)
+                JOIN cellgemma.analysis_batches b USING (batch_id)
+                JOIN cellgemma.datasets d USING (dataset_id)
+                WHERE r.status = 'completed'
+                  AND r.is_complete = TRUE
+                  AND r.finish_reason IS DISTINCT FROM 'length'
+                  AND r.response_validation_status = 'valid'
+                  AND r.numeric_reconstruction_status = 'available'
+                  AND r.decoder_compatibility_status = 'compatible'
+                  AND r.result_fingerprint IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM cellgemma.analysis_runs child
+                      WHERE child.retry_of_run_id = r.run_id
+                  )
+                  {filter_sql}
+                ORDER BY r.created_at
+                """,
+                params,
+            ).fetchall()
+
+            for candidate in candidates:
+                run_id = int(candidate["run_id"])
+                model_rows = conn.execute(
+                    """
+                    SELECT
+                        g.species, g.gene_symbol, g.stable_gene_id,
+                        gr.model_rank, gr.occurrence_number, gr.model_sign,
+                        gr.raw_model_token, gr.source_value, gr.predicted_value,
+                        gr.difference_value, gr.value_scale, gr.decoder_status,
+                        gr.metadata
+                    FROM cellgemma.gene_results gr
+                    JOIN cellgemma.genes g USING (gene_id)
+                    WHERE gr.run_id = %s
+                    ORDER BY gr.model_rank, g.gene_symbol
+                    """,
+                    (run_id,),
+                ).fetchall()
+                decoder_rows = conn.execute(
+                    """
+                    SELECT
+                        g.species, g.gene_symbol, g.stable_gene_id,
+                        v.vector_position, v.source_value, v.mean_global_value,
+                        v.residual_delta, v.predicted_expression,
+                        v.predicted_change_vs_source, v.value_scale,
+                        v.was_in_model_output, v.model_rank, v.model_sign
+                    FROM cellgemma.decoder_gene_values v
+                    JOIN cellgemma.genes g USING (gene_id)
+                    WHERE v.run_id = %s
+                    ORDER BY v.vector_position
+                    """,
+                    (run_id,),
+                ).fetchall()
+                validations = conn.execute(
+                    """
+                    SELECT validation_kind, validation_round, status,
+                           validator_version, checks, discrepancies
+                    FROM cellgemma.analysis_run_validations
+                    WHERE run_id = %s
+                    ORDER BY validation_kind, validation_round
+                    """,
+                    (run_id,),
+                ).fetchall()
+
+                run_metadata = {
+                    key: candidate.get(key)
+                    for key in (
+                        "run_id", "condition_id", "attempt_number", "retry_of_run_id",
+                        "status", "is_complete", "finish_reason",
+                        "response_validation_status", "numeric_reconstruction_status",
+                        "decoder_compatibility_status", "model_name", "model_revision",
+                        "prompt_template_id", "prompt_text", "prompt_sha256",
+                        "model_parameters", "max_new_tokens", "generated_tokens",
+                        "raw_model_response", "run_metadata", "source_fingerprint",
+                        "source_scale", "mean_global_dataset", "decoder_name",
+                        "decoder_revision", "exact_prompt_inputs", "condition_type",
+                        "compound_name_snapshot", "smiles_snapshot", "concentration_value",
+                        "concentration_unit", "dataset_id", "dataset_file_sha256",
+                        "dataset_source_type", "organism", "tissue", "normalization_method",
+                        "assay", "platform", "pipeline_name", "pipeline_version",
+                        "gene_identifier_namespace", "control_sample_available",
+                        "control_sample_description",
+                    )
+                }
+                actual_fingerprint = canonical_result_fingerprint(
+                    run_metadata,
+                    [dict(row) for row in model_rows],
+                    [dict(row) for row in decoder_rows],
+                )
+                stored_fingerprint = str(candidate["result_fingerprint"]).strip()
+                validation_rows = [dict(row) for row in validations]
+
+                if stored_fingerprint != actual_fingerprint:
+                    continue
+                if not validations_are_current(validation_rows, actual_fingerprint):
+                    continue
+
+                item = dict(candidate)
+                item["result_fingerprint_verified_at_read"] = actual_fingerprint
+                eligible.append(item)
+
+    return eligible
 
 
 def build_doctor_docx(
