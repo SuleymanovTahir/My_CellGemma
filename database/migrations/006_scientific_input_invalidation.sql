@@ -9,6 +9,16 @@ RETURNS VOID
 LANGUAGE plpgsql
 AS $$
 BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM cellgemma.analysis_runs
+        WHERE run_id = p_run_id AND result_fingerprint IS NOT NULL
+    ) AND NOT EXISTS (
+        SELECT 1 FROM cellgemma.analysis_run_validations
+        WHERE run_id = p_run_id AND status = 'passed'
+    ) THEN
+        RETURN;
+    END IF;
+
     UPDATE cellgemma.analysis_runs
        SET result_fingerprint = NULL,
            response_validation_status = CASE
@@ -27,6 +37,41 @@ BEGIN
      WHERE run_id = p_run_id;
 END;
 $$;
+
+-- The 005 row triggers also fire while the inference writer initially populates
+-- an unvalidated run. Invalidate only after a fingerprint or passed validation exists.
+CREATE OR REPLACE FUNCTION cellgemma.invalidate_run_validation_after_result_change()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $
+DECLARE
+    affected_run_id BIGINT;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        affected_run_id := OLD.run_id;
+    ELSE
+        affected_run_id := NEW.run_id;
+    END IF;
+
+    IF EXISTS (
+        SELECT 1 FROM cellgemma.analysis_runs
+        WHERE run_id = affected_run_id AND result_fingerprint IS NOT NULL
+    ) OR EXISTS (
+        SELECT 1 FROM cellgemma.analysis_run_validations
+        WHERE run_id = affected_run_id AND status = 'passed'
+    ) THEN
+        PERFORM cellgemma.mark_run_for_revalidation(
+            affected_run_id,
+            'result_rows_changed_after_validation'
+        );
+    END IF;
+
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$;
 
 CREATE OR REPLACE FUNCTION cellgemma.invalidate_after_run_metadata_change()
 RETURNS TRIGGER
