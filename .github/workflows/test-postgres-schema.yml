@@ -241,6 +241,35 @@ jobs:
               ).fetchone()[0]
               assert validation_count == 4, f"Expected four passed validations, got {validation_count}"
 
+              gene_ids = [
+                  row[0]
+                  for row in connection.execute(
+                      """
+                      INSERT INTO cellgemma.genes (species, gene_symbol)
+                      VALUES ('human', 'CI_POS'), ('human', 'CI_NEG'), ('human', 'CI_DUP')
+                      RETURNING gene_id
+                      """
+                  ).fetchall()
+              ]
+
+              # Rank 1 is valid once in each independent direction (+ and -).
+              connection.execute(
+                  """
+                  INSERT INTO cellgemma.gene_results
+                      (run_id, gene_id, model_rank, model_sign)
+                  VALUES (%s, %s, 1, '+'), (%s, %s, 1, '-')
+                  """,
+                  (run_id, gene_ids[0], run_id, gene_ids[1]),
+              )
+              connection.execute(
+                  """
+                  INSERT INTO cellgemma.decoder_gene_values
+                      (run_id, gene_id, vector_position, was_in_model_output, model_rank, model_sign)
+                  VALUES (%s, %s, 1, TRUE, 1, '+'), (%s, %s, 2, TRUE, 1, '-')
+                  """,
+                  (run_id, gene_ids[0], run_id, gene_ids[1]),
+              )
+
               # A persisted result mutation must invalidate the old approval and fingerprint.
               connection.execute(
                   """
@@ -295,34 +324,6 @@ jobs:
               ).fetchone()[0]
               assert failed_validations == 4, f"Expected four invalidated validations, got {failed_validations}"
 
-              gene_ids = [
-                  row[0]
-                  for row in connection.execute(
-                      """
-                      INSERT INTO cellgemma.genes (species, gene_symbol)
-                      VALUES ('human', 'CI_POS'), ('human', 'CI_NEG'), ('human', 'CI_DUP')
-                      RETURNING gene_id
-                      """
-                  ).fetchall()
-              ]
-
-              # Rank 1 is valid once in each independent direction (+ and -).
-              connection.execute(
-                  """
-                  INSERT INTO cellgemma.gene_results
-                      (run_id, gene_id, model_rank, model_sign)
-                  VALUES (%s, %s, 1, '+'), (%s, %s, 1, '-')
-                  """,
-                  (run_id, gene_ids[0], run_id, gene_ids[1]),
-              )
-              connection.execute(
-                  """
-                  INSERT INTO cellgemma.decoder_gene_values
-                      (run_id, gene_id, vector_position, was_in_model_output, model_rank, model_sign)
-                  VALUES (%s, %s, 1, TRUE, 1, '+'), (%s, %s, 2, TRUE, 1, '-')
-                  """,
-                  (run_id, gene_ids[0], run_id, gene_ids[1]),
-              )
 
               # Reusing rank 1 within the same direction must still be rejected.
               try:
