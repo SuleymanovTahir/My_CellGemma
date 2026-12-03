@@ -1292,7 +1292,7 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                r.source_fingerprint, r.source_scale, r.mean_global_dataset,
                r.decoder_name, r.decoder_revision, r.model_name, r.model_revision,
                r.prompt_template_id, r.model_parameters,
-               r.dataset_id, c.compound_name_snapshot, c.smiles_snapshot,
+               d.dataset_id, c.compound_name_snapshot, c.smiles_snapshot,
                c.concentration_value, c.concentration_unit,
                b.batch_id, b.batch_name, d.display_name AS dataset_name,
                d.organism, d.tissue, d.method_description, d.processing_description,
@@ -1317,6 +1317,12 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
               ) = 4
               AND COUNT(DISTINCT v.validation_kind) = 2
               AND COUNT(DISTINCT v.validation_kind || ':' || v.validator_version) = 4
+              AND COUNT(DISTINCT v.checks->>'result_sha256') = 1
+              AND COUNT(*) FILTER (
+                  WHERE v.checks->>'independent' = 'true'
+                    AND (v.discrepancies = '[]'::jsonb)
+                    AND length(COALESCE(v.checks->>'validator_sha256', '')) = 64
+              ) = 4
           )
           {filter_sql}
         ORDER BY r.created_at
