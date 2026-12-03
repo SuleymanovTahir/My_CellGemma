@@ -71,7 +71,7 @@ BEGIN
     END IF;
     RETURN NEW;
 END;
-$;
+$$;
 
 CREATE OR REPLACE FUNCTION cellgemma.invalidate_after_run_metadata_change()
 RETURNS TRIGGER
