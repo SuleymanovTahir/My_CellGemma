@@ -33,11 +33,14 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Install migration test dependencies
+        run: python -m pip install --disable-pip-version-check "psycopg[binary]>=3.2,<4" "python-dotenv>=1.0,<2.0"
       - name: Compile Python modules
         run: |
           python -m py_compile \
             cellgemma_local_app.py \
             cellgemma_local_core.py \
-            "запустить_админку.py"
+            "запустить_админку.py" \
+            "скрипты/создать_структуру_баз.py"
       - name: Test safe file intake checks
         run: python -m unittest discover -s tests -v
