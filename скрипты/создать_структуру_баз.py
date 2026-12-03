@@ -35,6 +35,7 @@ EXPECTED_TABLES = {
     "generation_chunks",
     "genes",
     "gene_results",
+    "decoder_gene_values",
     "analysis_events",
     "analysis_errors",
     "analysis_artifacts",
@@ -61,7 +62,7 @@ def local_connection_kwargs() -> dict[str, Any]:
         or os.getenv("PGDATABASE")
         or "cellgemma"
     )
-    user = os.getenv("LOCAL_PGUSER") or "cellgemma_app"
+    user = os.getenv("LOCAL_PGUSER") or os.getenv("PGUSER") or "cellgemma_app"
     password = (
         os.getenv("LOCAL_PGPASSWORD")
         or os.getenv("LOCAL_POSTGRES_PASSWORD")
