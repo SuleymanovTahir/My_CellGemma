@@ -57,18 +57,35 @@ def load_settings() -> None:
 
 def local_connection_kwargs() -> dict[str, Any]:
     """Resolve and strictly validate a loopback PostgreSQL target for local migrations."""
-    dsn = os.getenv("LOCAL_DATABASE_URL") or os.getenv("DATABASE_URL")
-    if dsn:
-        parsed = urlparse(dsn)
+    local_dsn = os.getenv("LOCAL_DATABASE_URL")
+    if local_dsn:
+        parsed = urlparse(local_dsn)
         if parsed.scheme not in {"postgres", "postgresql"} or parsed.hostname not in {
             "localhost", "127.0.0.1", "::1"
         }:
             raise RuntimeError(
-                "Локальная миграция разрешена только для PostgreSQL на localhost. "
-                "Удалённые адреса, включая Supabase, запрещены. "
-                "Для тестовой базы используй отдельную команду --only supabase."
+                "LOCAL_DATABASE_URL должен указывать только на PostgreSQL localhost. "
+                "Удалённые адреса, включая Supabase, запрещены."
             )
-        return {"conninfo": dsn}
+        return {"conninfo": local_dsn}
+
+    local_keys = (
+        "LOCAL_PGHOST", "LOCAL_PGPORT", "LOCAL_PGDATABASE", "LOCAL_PGUSER",
+        "LOCAL_PGPASSWORD", "LOCAL_POSTGRES_PASSWORD",
+    )
+    has_explicit_local_parameters = any(os.getenv(key) for key in local_keys)
+    generic_dsn = os.getenv("DATABASE_URL")
+    if generic_dsn and not has_explicit_local_parameters:
+        parsed = urlparse(generic_dsn)
+        if parsed.scheme not in {"postgres", "postgresql"} or parsed.hostname not in {
+            "localhost", "127.0.0.1", "::1"
+        }:
+            raise RuntimeError(
+                "DATABASE_URL не указывает на локальный PostgreSQL. "
+                "Для режима --only local настрой отдельные LOCAL_PG* переменные; "
+                "для Supabase используй --only supabase."
+            )
+        return {"conninfo": generic_dsn}
 
     host = os.getenv("LOCAL_PGHOST") or os.getenv("PGHOST") or "localhost"
     if host not in {"localhost", "127.0.0.1", "::1"}:
