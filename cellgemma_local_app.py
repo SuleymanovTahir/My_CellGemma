@@ -20,6 +20,8 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from dotenv import load_dotenv
 
+from cellgemma_decoder_compatibility import find_decoder_candidates, list_decoder_profiles
+
 from cellgemma_local_core import (
     inspect_h5ad,
     safe_original_name,
@@ -879,7 +881,7 @@ def page_history() -> None:
         """
     )
 
-    t1, t2, t3, t4 = st.tabs(["Образцы", "Пакеты", "Попытки и токены", "Препараты"])
+    t1, t2, t3, t4, t5 = st.tabs(["Образцы", "Пакеты", "Попытки и токены", "Препараты", "Подбор декодера"])
     with t1:
         st.subheader("Образцы")
         st.dataframe(pd.DataFrame(datasets), use_container_width=True, hide_index=True)
@@ -1598,6 +1600,82 @@ def page_history() -> None:
                     st.rerun()
                 except Exception:
                     st.error("Препарат связан с условиями анализа. Удаление запрещено.")
+
+
+    with t5:
+        st.subheader("Каталог и предварительный подбор ExpressionDecoder")
+        st.info(
+            "Подбор не выполняется по диагнозу. Укажи характеристики эксперимента "
+            "так, как они указаны в лабораторном протоколе. Программа покажет только "
+            "кандидатов; это ещё не разрешение на численную реконструкцию."
+        )
+        catalog = pd.DataFrame(list_decoder_profiles())
+        st.dataframe(catalog, use_container_width=True, hide_index=True)
+
+        st.markdown("#### Найти кандидатов по экспериментальному контексту")
+        with st.form("decoder_candidate_assessment"):
+            perturbation_map = {
+                "Малые молекулы / препараты": "small_molecule",
+                "CRISPRi — подавление генов": "crispri",
+                "CRISPRa — усиление генов": "crispra",
+                "CRISPR knockdown": "crispr_knockdown",
+                "Цитокины": "cytokine",
+                "Клиническое воздействие в исследовании": "clinical_treatment",
+            }
+            assay_map = {
+                "Одноклеточный RNA-seq": "scrna_seq",
+                "Bulk LINCS L1000": "bulk_l1000",
+            }
+            context_map = {
+                "Раковая клеточная линия": "cancer_cell_line",
+                "Другая клеточная линия": "cell_line",
+                "PBMC / клетки периферической крови": "pbmc",
+                "Первичная опухолевая ткань / микроокружение пациента": "patient_tumor",
+                "Эмбриональные стволовые клетки человека": "human_embryonic_stem_cells",
+            }
+            left, right = st.columns(2)
+            with left:
+                perturbation_label = st.selectbox(
+                    "Тип воздействия", list(perturbation_map),
+                    key="decoder_perturbation_type",
+                )
+                assay_label = st.selectbox(
+                    "Метод измерения", list(assay_map),
+                    key="decoder_assay_modality",
+                )
+            with right:
+                context_label = st.selectbox(
+                    "Происхождение / клеточный контекст", list(context_map),
+                    key="decoder_cell_context",
+                )
+                cell_line = st.text_input(
+                    "Точная клеточная линия, если известна",
+                    placeholder="Например: K562, A549, HepG2",
+                    key="decoder_cell_line",
+                )
+            assess_clicked = st.form_submit_button("Найти подходящие варианты")
+
+        if assess_clicked:
+            candidates = find_decoder_candidates(
+                perturbation_type=perturbation_map[perturbation_label],
+                assay_modality=assay_map[assay_label],
+                cell_context=context_map[context_label],
+                cell_line=cell_line,
+            )
+            if candidates:
+                st.warning(
+                    "Найдены только предварительные кандидаты. Ни один не подтверждён "
+                    "как совместимый и не может использоваться для реконструкции без "
+                    "отдельной независимой проверки."
+                )
+                st.dataframe(pd.DataFrame(candidates), use_container_width=True, hide_index=True)
+            else:
+                st.error(
+                    "Для указанного сочетания нет подходящего предварительно обученного декодера. "
+                    "Программа не будет подставлять ближайший вариант. Для нового assay "
+                    "нужны matched experimental data и отдельная оценка/обучение декодера."
+                )
+
 
 
 def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
