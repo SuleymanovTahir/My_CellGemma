@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import json
 import math
 import re
 from pathlib import Path
@@ -124,13 +125,33 @@ def validate_10x_files(matrix_path: Path, features_path: Path, barcodes_path: Pa
                 raise ValueError(f"Некорректная запись matrix.mtx около строки {line_number}.")
             try:
                 row_index, column_index = int(fields[0]), int(fields[1])
-                value = 1.0 if numeric_type == "pattern" else float(fields[2])
             except ValueError as exc:
-                raise ValueError(f"Некорректное числовое значение matrix.mtx около строки {line_number}.") from exc
+                raise ValueError(f"Некорректный индекс matrix.mtx около строки {line_number}.") from exc
+
+            if numeric_type == "pattern":
+                value = 1
+            elif numeric_type == "integer":
+                try:
+                    value = int(fields[2])
+                except ValueError as exc:
+                    raise ValueError(
+                        f"В integer-матрице matrix.mtx найдено нецелое значение около строки {line_number}."
+                    ) from exc
+            else:
+                try:
+                    value = float(fields[2])
+                except ValueError as exc:
+                    raise ValueError(
+                        f"Некорректное числовое значение matrix.mtx около строки {line_number}."
+                    ) from exc
+
             if not (1 <= row_index <= n_features and 1 <= column_index <= n_barcodes):
                 raise ValueError(f"Индекс за пределами матрицы около строки {line_number}.")
-            if not math.isfinite(value) or value < 0:
-                raise ValueError(f"Найдено отрицательное или нечисловое значение около строки {line_number}.")
+            if numeric_type == "real":
+                if not math.isfinite(value) or value < 0:
+                    raise ValueError(f"Найдено отрицательное или нечисловое значение около строки {line_number}.")
+            elif value < 0:
+                raise ValueError(f"Найдено отрицательное значение около строки {line_number}.")
             observed_nnz += 1
 
         if observed_nnz != declared_nnz:
@@ -211,9 +232,10 @@ def inspect_h5ad(
     path: Path,
     cell_type_column: str | None = None,
     *,
+    matrix_source: str = "X",
     scan_matrix: bool = True,
 ) -> dict[str, Any]:
-    """Inspect H5AD metadata and scan X in row blocks; never infer normalization or biology."""
+    """Inspect an explicitly selected H5AD matrix without inferring its biological meaning."""
     import anndata as ad
     import numpy as np
     from scipy import sparse
@@ -225,35 +247,71 @@ def inspect_h5ad(
             raise ValueError("H5AD не содержит клеток или генов.")
         if not obj.obs_names.is_unique:
             raise ValueError("В H5AD повторяются идентификаторы клеток (obs_names).")
-        if not obj.var_names.is_unique:
-            raise ValueError("В H5AD повторяются идентификаторы генов/признаков (var_names).")
+
+        layer_names = [str(name) for name in obj.layers.keys()]
+        if matrix_source == "X":
+            matrix = obj.X
+            selected_var_names = obj.var_names
+            selected_gene_columns = [str(column) for column in obj.var.columns]
+        elif matrix_source == "raw.X":
+            if obj.raw is None:
+                raise ValueError("В H5AD отсутствует raw.X, поэтому выбрать эту матрицу нельзя.")
+            matrix = obj.raw.X
+            selected_var_names = obj.raw.var_names
+            selected_gene_columns = [str(column) for column in obj.raw.var.columns]
+        elif matrix_source.startswith("layers:"):
+            layer_name = matrix_source.split(":", 1)[1]
+            if not layer_name or layer_name not in obj.layers:
+                raise ValueError(f"В H5AD отсутствует слой «{layer_name}».")
+            matrix = obj.layers[layer_name]
+            selected_var_names = obj.var_names
+            selected_gene_columns = [str(column) for column in obj.var.columns]
+        else:
+            raise ValueError(
+                "Неизвестный источник матрицы H5AD. Выбери X, raw.X или конкретный слой."
+            )
+
+        if not selected_var_names.is_unique:
+            raise ValueError(
+                f"В выбранной матрице {matrix_source} повторяются идентификаторы генов/признаков."
+            )
+        if len(matrix.shape) != 2 or int(matrix.shape[0]) != int(obj.n_obs):
+            raise ValueError(f"Размерность выбранной матрицы {matrix_source} не совпадает с obs.")
+        if int(matrix.shape[1]) != len(selected_var_names):
+            raise ValueError(f"Размерность выбранной матрицы {matrix_source} не совпадает с var.")
 
         obs_columns = [str(column) for column in obj.obs.columns]
         result: dict[str, Any] = {
             "cells": int(obj.n_obs),
-            "genes_or_features": int(obj.n_vars),
+            "genes_or_features": int(matrix.shape[1]),
             "cell_metadata_columns": obs_columns,
-            "gene_metadata_columns": [str(column) for column in obj.var.columns],
-            "matrix_layers": [str(name) for name in obj.layers.keys()],
+            "gene_metadata_columns": selected_gene_columns,
+            "matrix_layers": layer_names,
             "raw_section_present": obj.raw is not None,
+            "matrix_source": matrix_source,
+            "matrix_shape": [int(matrix.shape[0]), int(matrix.shape[1])],
             "matrix_validation": "passed",
         }
 
         if scan_matrix:
-            for start in range(0, int(obj.n_obs), 512):
-                block = obj.X[start : min(start + 512, int(obj.n_obs))]
+            for row_start in range(0, int(obj.n_obs), 512):
+                block = matrix[row_start : min(row_start + 512, int(obj.n_obs))]
                 values = block.data if sparse.issparse(block) else np.asarray(block)
                 if values.size and not np.isfinite(values).all():
-                    raise ValueError("В матрице H5AD обнаружены NaN или бесконечные значения.")
+                    raise ValueError(
+                        f"В выбранной матрице H5AD ({matrix_source}) обнаружены NaN или бесконечные значения."
+                    )
                 if values.size and (values < 0).any():
-                    raise ValueError("В матрице H5AD обнаружены отрицательные значения.")
+                    raise ValueError(
+                        f"В выбранной матрице H5AD ({matrix_source}) обнаружены отрицательные значения."
+                    )
         else:
             result["matrix_validation"] = "not_run_in_preview"
 
         if cell_type_column:
             if cell_type_column not in obj.obs.columns:
                 raise ValueError(f"В H5AD отсутствует колонка типа клеток «{cell_type_column}».")
-            cell_types = obj.obs[cell_type_column].astype("string")
+            cell_types = obj.obs[cell_type_column].astype("string").str.strip()
             if cell_types.isna().any() or (cell_types == "").any():
                 raise ValueError("В выбранной колонке типов клеток есть пустые значения.")
             counts = cell_types.value_counts(dropna=False).to_dict()
@@ -267,8 +325,8 @@ def inspect_h5ad(
             result["cell_types"] = []
 
         result["note"] = (
-            "Проверены структура, уникальность идентификаторов, конечность и неотрицательность X. "
-            "Raw counts, нормализация и биологическая совместимость автоматически не подтверждаются."
+            f"Проверены структура и конечность/неотрицательность выбранной матрицы {matrix_source}. "
+            "Выбор источника и описание шкалы не подтверждают нормализацию или биологическую совместимость."
         )
         return result
     finally:
@@ -277,3 +335,88 @@ def inspect_h5ad(
                 obj.file.close()
             except Exception:
                 pass
+
+
+def canonical_result_fingerprint(
+    run_metadata: dict[str, Any],
+    model_gene_rows: list[dict[str, Any]],
+    decoder_rows: list[dict[str, Any]],
+) -> str:
+    """Return a stable SHA-256 over the exact run metadata and persisted result rows."""
+    canonical = {
+        "run_metadata": run_metadata,
+        "model_gene_rows": sorted(
+            model_gene_rows,
+            key=lambda row: json.dumps(row, sort_keys=True, ensure_ascii=False, default=str),
+        ),
+        "decoder_rows": sorted(
+            decoder_rows,
+            key=lambda row: json.dumps(row, sort_keys=True, ensure_ascii=False, default=str),
+        ),
+    }
+    payload = json.dumps(
+        canonical,
+        sort_keys=True,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def validations_are_current(
+    validations: list[dict[str, Any]],
+    current_result_sha256: str,
+) -> bool:
+    """Fail closed unless four distinct, discrepancy-free validators cover this exact result hash."""
+    if not re.fullmatch(r"[0-9a-f]{64}", current_result_sha256 or ""):
+        return False
+    expected = {
+        ("parser_consistency", 1),
+        ("parser_consistency", 2),
+        ("decoder_consistency", 1),
+        ("decoder_consistency", 2),
+    }
+    if len(validations) != 4:
+        return False
+
+    observed: set[tuple[str, int]] = set()
+    versions: dict[str, set[str]] = {"parser_consistency": set(), "decoder_consistency": set()}
+    implementations: dict[str, set[str]] = {"parser_consistency": set(), "decoder_consistency": set()}
+
+    for row in validations:
+        kind = str(row.get("validation_kind") or "")
+        try:
+            round_number = int(row.get("validation_round"))
+        except (TypeError, ValueError):
+            return False
+        key = (kind, round_number)
+        if key not in expected or key in observed:
+            return False
+        observed.add(key)
+
+        discrepancies = row.get("discrepancies")
+        if row.get("status") != "passed" or discrepancies != []:
+            return False
+
+        checks = row.get("checks")
+        if not isinstance(checks, dict):
+            return False
+        if checks.get("independent") is not True:
+            return False
+        if checks.get("result_sha256") != current_result_sha256:
+            return False
+
+        validator_version = str(row.get("validator_version") or "").strip()
+        validator_sha256 = str(checks.get("validator_sha256") or "")
+        if not validator_version or not re.fullmatch(r"[0-9a-f]{64}", validator_sha256):
+            return False
+        versions[kind].add(validator_version)
+        implementations[kind].add(validator_sha256)
+
+    if observed != expected:
+        return False
+    return all(
+        len(versions[kind]) == 2 and len(implementations[kind]) == 2
+        for kind in versions
+    )
