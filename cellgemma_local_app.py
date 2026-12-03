@@ -1633,7 +1633,7 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                     b.decoder_name AS batch_decoder_name, b.decoder_revision AS batch_decoder_revision,
                     b.decoder_compatibility_status AS batch_decoder_compatibility_status,
                     d.dataset_id, d.display_name AS dataset_name, d.file_sha256 AS dataset_file_sha256,
-                    d.source_type AS dataset_source_type, d.organism, d.tissue,
+                    d.metadata AS dataset_metadata, d.source_type AS dataset_source_type, d.organism, d.tissue,
                     d.method_description, d.processing_description,
                     d.control_sample_available, d.control_sample_description,
                     d.normalization_method, d.assay, d.platform, d.pipeline_name,
@@ -1723,6 +1723,15 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                     """,
                     (candidate["dataset_id"],),
                 ).fetchall()
+                qc_manifest = conn.execute(
+                    """
+                    SELECT check_name, status, details
+                    FROM cellgemma.dataset_qc_checks
+                    WHERE dataset_id = %s
+                    ORDER BY check_name, details::text
+                    """,
+                    (candidate["dataset_id"],),
+                ).fetchall()
                 model_rows = conn.execute(
                     """
                     SELECT
@@ -1791,6 +1800,7 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                 }
                 run_metadata["dataset_assets"] = asset_manifest
                 run_metadata["dataset_cell_types"] = [dict(row) for row in cell_type_manifest]
+                run_metadata["dataset_qc_checks"] = [dict(row) for row in qc_manifest]
                 actual_fingerprint = canonical_result_fingerprint(
                     run_metadata,
                     [dict(row) for row in model_rows],
