@@ -1109,8 +1109,8 @@ def page_history() -> None:
             st.markdown("#### Условия внутри пакета")
             batch_conditions = query_all(
                 """
-                SELECT c.condition_id, c.sort_order, c.condition_type,
-                       c.compound_name_snapshot, c.concentration_value,
+                SELECT c.condition_id, c.sort_order, c.condition_type, c.compound_id,
+                       c.compound_name_snapshot, c.smiles_snapshot, c.concentration_value,
                        c.concentration_unit, c.replicate_number,
                        c.exact_prompt_inputs,
                        COUNT(r.run_id) AS attempts
@@ -1244,6 +1244,27 @@ def page_history() -> None:
                 if int(selected_condition["attempts"]) == 0:
                     saved_prompt = selected_condition["exact_prompt_inputs"] or {}
                     with st.form(f"edit_condition_{selected_condition['condition_id']}"):
+                        current_compound_label = next(
+                            (
+                                label for label, compound_row in compound_map.items()
+                                if compound_row["compound_id"] == selected_condition["compound_id"]
+                            ),
+                            None,
+                        )
+                        edited_compound_key = None
+                        edited_compound = None
+                        if selected_condition["condition_type"] == "drug":
+                            if not compound_map:
+                                st.error("В справочнике нет препаратов. Сначала добавь препарат.")
+                            else:
+                                edited_compound_key = st.selectbox(
+                                    "Препарат",
+                                    list(compound_map),
+                                    index=list(compound_map).index(current_compound_label)
+                                    if current_compound_label in compound_map else 0,
+                                    key=f"edit_condition_compound_{selected_condition['condition_id']}",
+                                )
+                                edited_compound = compound_map[edited_compound_key]
                         edited_concentration = st.number_input(
                             "Новая концентрация",
                             min_value=0.0,
@@ -1271,7 +1292,10 @@ def page_history() -> None:
                             value=int(selected_condition["replicate_number"]),
                             step=1,
                         )
-                        save_condition = st.form_submit_button("Сохранить условие")
+                        save_condition = st.form_submit_button(
+                            "Сохранить условие",
+                            disabled=(selected_condition["condition_type"] == "drug" and edited_compound is None),
+                        )
                     if save_condition:
                         if selected_condition["condition_type"] == "drug" and edited_concentration <= 0:
                             st.error("Концентрация должна быть больше нуля.")
@@ -1285,11 +1309,16 @@ def page_history() -> None:
                                     conn.execute(
                                         """
                                         UPDATE cellgemma.batch_conditions
-                                        SET concentration_value = %s, concentration_unit = %s,
-                                            replicate_number = %s, exact_prompt_inputs = %s
+                                        SET compound_id = %s, compound_name_snapshot = %s,
+                                            smiles_snapshot = %s, concentration_value = %s,
+                                            concentration_unit = %s, replicate_number = %s,
+                                            exact_prompt_inputs = %s
                                         WHERE condition_id = %s
                                         """,
                                         (
+                                            edited_compound["compound_id"] if edited_compound else None,
+                                            edited_compound["display_name"] if edited_compound else None,
+                                            edited_compound["smiles"] if edited_compound else None,
                                             edited_concentration if selected_condition["condition_type"] == "drug" else None,
                                             edited_unit if selected_condition["condition_type"] == "drug" else None,
                                             int(edited_replicate), Jsonb(prompt_inputs),
@@ -1299,14 +1328,18 @@ def page_history() -> None:
                                     audit_change(
                                         conn, "batch_condition", int(selected_condition["condition_id"]), "update",
                                         old_values={
+                                            "compound_id": selected_condition["compound_id"],
                                             "compound_name": selected_condition["compound_name_snapshot"],
+                                            "smiles": selected_condition["smiles_snapshot"],
                                             "concentration_value": selected_condition["concentration_value"],
                                             "concentration_unit": selected_condition["concentration_unit"],
                                             "replicate_number": selected_condition["replicate_number"],
                                             "exact_prompt_inputs": saved_prompt,
                                         },
                                         new_values={
-                                            "compound_name": selected_condition["compound_name_snapshot"],
+                                            "compound_id": edited_compound["compound_id"] if edited_compound else None,
+                                            "compound_name": edited_compound["display_name"] if edited_compound else None,
+                                            "smiles": edited_compound["smiles"] if edited_compound else None,
                                             "concentration_value": edited_concentration if selected_condition["condition_type"] == "drug" else None,
                                             "concentration_unit": edited_unit if selected_condition["condition_type"] == "drug" else None,
                                             "replicate_number": int(edited_replicate),
