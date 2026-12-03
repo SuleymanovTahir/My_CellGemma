@@ -1,0 +1,114 @@
+name: Test CellGemma PostgreSQL schema
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "database/migrations/**"
+      - "скрипты/создать_структуру_баз.py"
+      - "requirements.txt"
+      - ".github/workflows/test-postgres-schema.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "database/migrations/**"
+      - "скрипты/создать_структуру_баз.py"
+      - "requirements.txt"
+      - ".github/workflows/test-postgres-schema.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-schema:
+    name: Apply migrations to a disposable PostgreSQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: cellgemma
+          POSTGRES_USER: cellgemma_app
+          POSTGRES_PASSWORD: ci-test-password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U cellgemma_app -d cellgemma"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      LOCAL_PGHOST: 127.0.0.1
+      LOCAL_PGPORT: "5432"
+      LOCAL_PGDATABASE: cellgemma
+      LOCAL_PGUSER: cellgemma_app
+      LOCAL_PGPASSWORD: ci-test-password
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install migration dependencies
+        run: python -m pip install --disable-pip-version-check "psycopg[binary]>=3.2,<4" "python-dotenv>=1.0,<2.0"
+
+      - name: Apply all CellGemma migrations
+        run: python "скрипты/создать_структуру_баз.py" --only local
+
+      - name: Verify migration ledger and decoder vector columns
+        run: |
+          python - <<'PY'
+          import os
+          import psycopg
+
+          with psycopg.connect(
+              host=os.environ["LOCAL_PGHOST"],
+              port=int(os.environ["LOCAL_PGPORT"]),
+              dbname=os.environ["LOCAL_PGDATABASE"],
+              user=os.environ["LOCAL_PGUSER"],
+              password=os.environ["LOCAL_PGPASSWORD"],
+          ) as connection:
+              versions = {
+                  row[0]
+                  for row in connection.execute(
+                      "SELECT version FROM cellgemma.schema_migrations"
+                  ).fetchall()
+              }
+              assert versions == {1, 2}, f"Unexpected migration versions: {versions}"
+
+              columns = {
+                  row[0]
+                  for row in connection.execute(
+                      """
+                      SELECT column_name
+                      FROM information_schema.columns
+                      WHERE table_schema = 'cellgemma'
+                        AND table_name = 'decoder_gene_values'
+                      """
+                  ).fetchall()
+              }
+              required = {
+                  "run_id",
+                  "gene_id",
+                  "vector_position",
+                  "source_value",
+                  "mean_global_value",
+                  "residual_delta",
+                  "predicted_expression",
+                  "predicted_change_vs_source",
+                  "was_in_model_output",
+                  "model_rank",
+                  "model_sign",
+              }
+              missing = required - columns
+              assert not missing, f"Missing decoder_gene_values columns: {sorted(missing)}"
+
+          print("CellGemma schema migration test: SUCCESS")
+          print("Migrations 1 and 2 applied and decoder vector columns verified.")
+          PY
