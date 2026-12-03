@@ -482,13 +482,13 @@ jobs:
                           (run_id, validation_kind, validation_round, status, validator_version, checks)
                       VALUES
                           (%s, 'parser_consistency', 1, 'passed', 'parser-v1',
-                           jsonb_build_object('independent', TRUE, 'result_sha256', %s, 'validator_sha256', repeat('1', 64))),
+                           jsonb_build_object('independent', TRUE, 'result_sha256', %s::text, 'validator_sha256', repeat('1', 64))),
                           (%s, 'parser_consistency', 2, 'passed', 'parser-v2',
-                           jsonb_build_object('independent', TRUE, 'result_sha256', %s, 'validator_sha256', repeat('2', 64))),
+                           jsonb_build_object('independent', TRUE, 'result_sha256', %s::text, 'validator_sha256', repeat('2', 64))),
                           (%s, 'decoder_consistency', 1, 'passed', 'decoder-v1',
-                           jsonb_build_object('independent', TRUE, 'result_sha256', %s, 'validator_sha256', repeat('3', 64))),
+                           jsonb_build_object('independent', TRUE, 'result_sha256', %s::text, 'validator_sha256', repeat('3', 64))),
                           (%s, 'decoder_consistency', 2, 'passed', 'decoder-v2',
-                           jsonb_build_object('independent', TRUE, 'result_sha256', %s, 'validator_sha256', repeat('4', 64)))
+                           jsonb_build_object('independent', TRUE, 'result_sha256', %s::text, 'validator_sha256', repeat('4', 64)))
                       """,
                       (
                           fixture_run_id, fingerprint, fixture_run_id, fingerprint,
