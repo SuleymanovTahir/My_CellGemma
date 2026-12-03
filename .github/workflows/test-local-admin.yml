@@ -33,8 +33,12 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Install migration test dependencies
-        run: python -m pip install --disable-pip-version-check "psycopg[binary]>=3.2,<4" "python-dotenv>=1.0,<2.0"
+      - name: Install migration and AnnData test dependencies
+        run: |
+          python -m pip install --disable-pip-version-check \
+            "psycopg[binary]>=3.2,<4" \
+            "python-dotenv>=1.0,<2.0" \
+            "anndata>=0.10,<1.0"
       - name: Compile Python modules
         run: |
           python -m py_compile \
