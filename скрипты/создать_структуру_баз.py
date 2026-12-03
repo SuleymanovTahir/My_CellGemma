@@ -15,6 +15,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any
 
 import psycopg
@@ -55,18 +56,28 @@ def load_settings() -> None:
 
 
 def local_connection_kwargs() -> dict[str, Any]:
-    """Read local PostgreSQL settings, supporting URL or individual PG variables."""
+    """Resolve and strictly validate a loopback PostgreSQL target for local migrations."""
     dsn = os.getenv("LOCAL_DATABASE_URL") or os.getenv("DATABASE_URL")
     if dsn:
+        parsed = urlparse(dsn)
+        if parsed.scheme not in {"postgres", "postgresql"} or parsed.hostname not in {
+            "localhost", "127.0.0.1", "::1"
+        }:
+            raise RuntimeError(
+                "Локальная миграция разрешена только для PostgreSQL на localhost. "
+                "Удалённые адреса, включая Supabase, запрещены. "
+                "Для тестовой базы используй отдельную команду --only supabase."
+            )
         return {"conninfo": dsn}
 
     host = os.getenv("LOCAL_PGHOST") or os.getenv("PGHOST") or "localhost"
+    if host not in {"localhost", "127.0.0.1", "::1"}:
+        raise RuntimeError(
+            "Локальная миграция разрешена только на localhost/127.0.0.1/::1. "
+            "Удалённый PGHOST не будет использован."
+        )
     port = os.getenv("LOCAL_PGPORT") or os.getenv("PGPORT") or "5432"
-    dbname = (
-        os.getenv("LOCAL_PGDATABASE")
-        or os.getenv("PGDATABASE")
-        or "cellgemma"
-    )
+    dbname = os.getenv("LOCAL_PGDATABASE") or os.getenv("PGDATABASE") or "cellgemma"
     user = os.getenv("LOCAL_PGUSER") or os.getenv("PGUSER") or "cellgemma_app"
     password = (
         os.getenv("LOCAL_PGPASSWORD")
@@ -78,7 +89,7 @@ def local_connection_kwargs() -> dict[str, Any]:
     if not password:
         raise RuntimeError(
             "Не найден пароль локального PostgreSQL. "
-            "Добавь LOCAL_DATABASE_URL/DATABASE_URL или LOCAL_PGPASSWORD в .env."
+            "Добавь LOCAL_DATABASE_URL/LOCAL_PGPASSWORD в .env."
         )
 
     return {
@@ -88,6 +99,7 @@ def local_connection_kwargs() -> dict[str, Any]:
         "user": user,
         "password": password,
     }
+
 
 
 def supabase_connection_kwargs() -> dict[str, Any]:
@@ -124,7 +136,7 @@ def supabase_connection_kwargs() -> dict[str, Any]:
 
 
 def split_sql(sql_text: str) -> list[str]:
-    """Split SQL statements while preserving quoted strings, comments and dollar-quoted bodies."""
+    """Split SQL while respecting quoted strings, comments and dollar-quoted bodies."""
     statements: list[str] = []
     start = 0
     index = 0
@@ -136,7 +148,7 @@ def split_sql(sql_text: str) -> list[str]:
         nxt = sql_text[index + 1] if index + 1 < len(sql_text) else ""
 
         if state == "line_comment":
-            if char == "\\n":
+            if char == "\n":
                 state = "normal"
             index += 1
             continue
@@ -154,7 +166,7 @@ def split_sql(sql_text: str) -> list[str]:
                     index += 2
                     continue
                 state = "normal"
-            elif char == "\\\\" and state == "single_quote":
+            elif char == "\\" and state == "single_quote":
                 index += 2
                 continue
             index += 1
@@ -185,7 +197,7 @@ def split_sql(sql_text: str) -> list[str]:
             index += 1
             continue
         if char == "$":
-            match = re.match(r"\\$[A-Za-z_][A-Za-z0-9_]*\\$|\\$\\$", sql_text[index:])
+            match = re.match(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$", sql_text[index:])
             if match:
                 dollar_tag = match.group(0)
                 state = "dollar_quote"
@@ -204,6 +216,7 @@ def split_sql(sql_text: str) -> list[str]:
     if tail:
         statements.append(tail)
     return statements
+
 
 
 def migration_version(path: Path) -> int:
@@ -348,7 +361,7 @@ def main() -> int:
     parser.add_argument(
         "--only",
         choices=("both", "local", "supabase"),
-        default="both",
+        default="local",
         help="Какую базу инициализировать (по умолчанию обе).",
     )
     args = parser.parse_args()
