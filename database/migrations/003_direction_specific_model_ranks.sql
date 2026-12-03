@@ -16,7 +16,7 @@ ALTER TABLE cellgemma.decoder_gene_values
     UNIQUE (run_id, model_sign, model_rank);
 
 COMMENT ON COLUMN cellgemma.gene_results.model_rank IS
-    'One-based position within the corresponding model_sign list; + and - lists each start at 1.';
+    'One-based position within the corresponding model_sign list, and + and - lists each start at 1.';
 
 COMMENT ON COLUMN cellgemma.decoder_gene_values.model_rank IS
-    'One-based position within the corresponding model_sign list; + and - lists each start at 1. The decoder implementation may use zero-based offsets internally.';
+    'One-based position within the corresponding model_sign list, and + and - lists each start at 1. The decoder implementation may use zero-based offsets internally.';
