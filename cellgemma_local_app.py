@@ -1291,7 +1291,7 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                r.generated_tokens, r.max_new_tokens, r.finish_reason,
                r.source_fingerprint, r.source_scale, r.mean_global_dataset,
                r.decoder_name, r.decoder_revision, r.model_name, r.model_revision,
-               r.prompt_template_id, r.model_parameters,
+               r.prompt_template_id, r.model_parameters, r.result_fingerprint,
                d.dataset_id, c.compound_name_snapshot, c.smiles_snapshot,
                c.concentration_value, c.concentration_unit,
                b.batch_id, b.batch_name, d.display_name AS dataset_name,
@@ -1307,6 +1307,7 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
           AND r.response_validation_status = 'valid'
           AND r.numeric_reconstruction_status = 'available'
           AND r.decoder_compatibility_status = 'compatible'
+          AND r.result_fingerprint IS NOT NULL
           AND EXISTS (
               SELECT 1
               FROM cellgemma.analysis_run_validations v
@@ -1318,6 +1319,9 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
               AND COUNT(DISTINCT v.validation_kind) = 2
               AND COUNT(DISTINCT v.validation_kind || ':' || v.validator_version) = 4
               AND COUNT(DISTINCT v.checks->>'result_sha256') = 1
+              AND COUNT(*) FILTER (
+                  WHERE v.checks->>'result_sha256' = r.result_fingerprint
+              ) = 4
               AND COUNT(*) FILTER (
                   WHERE v.checks->>'independent' = 'true'
                     AND (v.discrepancies = '[]'::jsonb)
