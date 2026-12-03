@@ -85,5 +85,5 @@ python "скрипты/создать_структуру_баз.py" --only supab
 
 ## Проверка в CI
 
-Workflow `test-postgres-schema.yml` поднимает отдельный временный PostgreSQL в GitHub Actions и проверяет обе миграции и структуру таблиц. Он не подключается к пользовательской базе. Отдельный workflow `test-supabase-postgres-crud.yml` проверяет CRUD-операции через временную таблицу в Supabase.
+Workflow `test-postgres-schema.yml` поднимает отдельный временный PostgreSQL в GitHub Actions и применяет все SQL-миграции, проверяет структуру таблиц и подтверждает, что одинаковый ранг допускается для `+` и `−`, но не дублируется внутри одного направления. Он не подключается к пользовательской базе. Отдельный workflow `test-supabase-postgres-crud.yml` проверяет CRUD-операции через временную таблицу в Supabase.
 
