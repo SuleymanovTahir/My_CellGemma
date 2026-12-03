@@ -88,8 +88,8 @@ class TenXValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             matrix, features, barcodes = self.write_fixture(Path(temp))
             matrix.write_text(
-                "%%MatrixMarket matrix coordinate integer general\\n"
-                "3 2 1\\n1 1 1.5\\n",
+                "%%MatrixMarket matrix coordinate integer general\n"
+                "3 2 1\n1 1 1.5\n",
                 encoding="utf-8",
             )
             with self.assertRaisesRegex(ValueError, "нецелое"):
