@@ -23,7 +23,11 @@ AS $$
 DECLARE
     affected_run_id BIGINT;
 BEGIN
-    affected_run_id := COALESCE(NEW.run_id, OLD.run_id);
+    IF TG_OP = 'DELETE' THEN
+        affected_run_id := OLD.run_id;
+    ELSE
+        affected_run_id := NEW.run_id;
+    END IF;
     UPDATE cellgemma.analysis_runs
        SET result_fingerprint = NULL,
            response_validation_status = 'not_checked',
@@ -39,7 +43,10 @@ BEGIN
            )
      WHERE run_id = affected_run_id;
 
-    RETURN COALESCE(NEW, OLD);
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
 END;
 $$;
 
