@@ -1,0 +1,13 @@
+barcode,cell_type,donor_id,sample_condition,replicate
+SYNTH_AAAC0001-1,T_cell,SYNTH_DONOR_01,untreated_vehicle_control,R1
+SYNTH_AAAC0002-1,T_cell,SYNTH_DONOR_01,untreated_vehicle_control,R2
+SYNTH_AAAC0003-1,T_cell,SYNTH_DONOR_01,untreated_vehicle_control,R3
+SYNTH_AAAC0004-1,B_cell,SYNTH_DONOR_02,untreated_vehicle_control,R1
+SYNTH_AAAC0005-1,B_cell,SYNTH_DONOR_02,untreated_vehicle_control,R2
+SYNTH_AAAC0006-1,B_cell,SYNTH_DONOR_02,untreated_vehicle_control,R3
+SYNTH_AAAC0007-1,Monocyte,SYNTH_DONOR_03,untreated_vehicle_control,R1
+SYNTH_AAAC0008-1,Monocyte,SYNTH_DONOR_03,untreated_vehicle_control,R2
+SYNTH_AAAC0009-1,Monocyte,SYNTH_DONOR_03,untreated_vehicle_control,R3
+SYNTH_AAAC0010-1,Epithelial_cell,SYNTH_DONOR_04,untreated_vehicle_control,R1
+SYNTH_AAAC0011-1,Epithelial_cell,SYNTH_DONOR_04,untreated_vehicle_control,R2
+SYNTH_AAAC0012-1,Epithelial_cell,SYNTH_DONOR_04,untreated_vehicle_control,R3
