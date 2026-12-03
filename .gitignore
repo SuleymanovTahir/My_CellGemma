@@ -34,5 +34,4 @@ dist/
 # Local environment variables and logs
 .env
 .env.*
-!.env.example
 *.log
