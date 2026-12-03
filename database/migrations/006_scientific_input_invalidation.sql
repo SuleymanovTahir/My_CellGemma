@@ -35,7 +35,8 @@ AS $$
 BEGIN
     IF OLD.result_fingerprint IS NOT NULL
        AND ROW(
-           OLD.condition_id, OLD.status, OLD.model_name, OLD.model_revision,
+           OLD.condition_id, OLD.status, OLD.attempt_kind, OLD.attempt_reason,
+           OLD.input_tokens, OLD.model_name, OLD.model_revision,
            OLD.prompt_template_id, OLD.prompt_text, OLD.prompt_sha256,
            OLD.model_parameters, OLD.max_new_tokens, OLD.generated_tokens,
            OLD.finish_reason, OLD.raw_model_response, OLD.source_fingerprint,
@@ -44,7 +45,8 @@ BEGIN
            OLD.response_validation_status, OLD.numeric_reconstruction_status,
            OLD.is_complete, OLD.metadata
        ) IS DISTINCT FROM ROW(
-           NEW.condition_id, NEW.status, NEW.model_name, NEW.model_revision,
+           NEW.condition_id, NEW.status, NEW.attempt_kind, NEW.attempt_reason,
+           NEW.input_tokens, NEW.model_name, NEW.model_revision,
            NEW.prompt_template_id, NEW.prompt_text, NEW.prompt_sha256,
            NEW.model_parameters, NEW.max_new_tokens, NEW.generated_tokens,
            NEW.finish_reason, NEW.raw_model_response, NEW.source_fingerprint,
@@ -78,7 +80,8 @@ $$;
 DROP TRIGGER IF EXISTS trg_invalidate_run_metadata_change ON cellgemma.analysis_runs;
 CREATE TRIGGER trg_invalidate_run_metadata_change
 BEFORE UPDATE OF
-    condition_id, status, model_name, model_revision, prompt_template_id,
+    condition_id, status, attempt_kind, attempt_reason, input_tokens,
+    model_name, model_revision, prompt_template_id,
     prompt_text, prompt_sha256, model_parameters, max_new_tokens, generated_tokens,
     finish_reason, raw_model_response, source_fingerprint, source_scale,
     mean_global_dataset, decoder_name, decoder_revision,
@@ -133,6 +136,39 @@ BEGIN
         PERFORM cellgemma.mark_run_for_revalidation(
             affected_run.run_id,
             TG_TABLE_NAME || '_changed_after_validation'
+        );
+    END LOOP;
+
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION cellgemma.invalidate_runs_for_batch_change()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    affected_batch_id BIGINT;
+    affected_run RECORD;
+BEGIN
+    IF TG_OP = 'DELETE' THEN
+        affected_batch_id := OLD.batch_id;
+    ELSE
+        affected_batch_id := NEW.batch_id;
+    END IF;
+
+    FOR affected_run IN
+        SELECT r.run_id
+        FROM cellgemma.analysis_runs r
+        JOIN cellgemma.batch_conditions c USING (condition_id)
+        WHERE c.batch_id = affected_batch_id
+    LOOP
+        PERFORM cellgemma.mark_run_for_revalidation(
+            affected_run.run_id,
+            'analysis_batch_scientific_parameters_changed_after_validation'
         );
     END LOOP;
 
@@ -219,6 +255,27 @@ CREATE TRIGGER trg_invalidate_batch_conditions
 AFTER UPDATE OR DELETE ON cellgemma.batch_conditions
 FOR EACH ROW
 EXECUTE FUNCTION cellgemma.invalidate_runs_for_condition_change();
+
+DROP TRIGGER IF EXISTS trg_invalidate_batch_scientific_parameters ON cellgemma.analysis_batches;
+CREATE TRIGGER trg_invalidate_batch_scientific_parameters
+AFTER UPDATE OF
+    dataset_id, model_name, model_revision, prompt_template_id,
+    mean_global_dataset, decoder_name, decoder_revision,
+    decoder_compatibility_status, shared_parameters
+ON cellgemma.analysis_batches
+FOR EACH ROW
+WHEN (
+    ROW(
+        OLD.dataset_id, OLD.model_name, OLD.model_revision, OLD.prompt_template_id,
+        OLD.mean_global_dataset, OLD.decoder_name, OLD.decoder_revision,
+        OLD.decoder_compatibility_status, OLD.shared_parameters
+    ) IS DISTINCT FROM ROW(
+        NEW.dataset_id, NEW.model_name, NEW.model_revision, NEW.prompt_template_id,
+        NEW.mean_global_dataset, NEW.decoder_name, NEW.decoder_revision,
+        NEW.decoder_compatibility_status, NEW.shared_parameters
+    )
+)
+EXECUTE FUNCTION cellgemma.invalidate_runs_for_batch_change();
 
 COMMENT ON COLUMN cellgemma.analysis_runs.result_fingerprint IS
     'SHA-256 over the exact run inputs, metadata, parsed gene list and decoder vector. Export requires recomputation against current DB rows.';
