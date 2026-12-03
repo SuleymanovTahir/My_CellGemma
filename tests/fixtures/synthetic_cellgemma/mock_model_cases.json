@@ -1,0 +1,38 @@
+{
+  "fixture_only": true,
+  "warning": "Deterministic mock strings, NOT CellGemma inference or biological evidence. Concentrations are software-test labels, not clinical doses or measured conditions.",
+  "cases": [
+    {
+      "condition_key": "SYNTH-CAFFEINE-0.5-uM",
+      "compound_name": "Caffeine",
+      "smiles": "Cn1c(=O)c2c(ncn2C)n(C)c1=O",
+      "concentration_value": 0.5,
+      "concentration_unit": "uM",
+      "mock_response": "+HSPA5 -MDM2 +SOD2",
+      "expected_up_genes": [
+        "HSPA5",
+        "SOD2"
+      ],
+      "expected_down_genes": [
+        "MDM2"
+      ],
+      "expected_finish_reason": "stop"
+    },
+    {
+      "condition_key": "SYNTH-ASPIRIN-1.0-uM",
+      "compound_name": "Aspirin",
+      "smiles": "CC(=O)Oc1ccccc1C(=O)O",
+      "concentration_value": 1.0,
+      "concentration_unit": "uM",
+      "mock_response": "-HSPA5 +MDM2 -SOD2",
+      "expected_up_genes": [
+        "MDM2"
+      ],
+      "expected_down_genes": [
+        "HSPA5",
+        "SOD2"
+      ],
+      "expected_finish_reason": "stop"
+    }
+  ]
+}

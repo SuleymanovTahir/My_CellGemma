@@ -1,0 +1,125 @@
+{
+  "fixture_id": "SYNTH-CG-001",
+  "synthetic_only": true,
+  "biological_measurements": false,
+  "matrix_scale": "raw_umi_counts_synthetic_integers",
+  "cells": 12,
+  "genes": 40,
+  "matrix_nonzero_entries": 451,
+  "h5ad_shape_cells_by_genes": [
+    12,
+    40
+  ],
+  "tenx_shape_genes_by_cells": [
+    40,
+    12
+  ],
+  "cell_type_counts": {
+    "T_cell": 3,
+    "B_cell": 3,
+    "Monocyte": 3,
+    "Epithelial_cell": 3
+  },
+  "barcodes": [
+    "SYNTH_AAAC0001-1",
+    "SYNTH_AAAC0002-1",
+    "SYNTH_AAAC0003-1",
+    "SYNTH_AAAC0004-1",
+    "SYNTH_AAAC0005-1",
+    "SYNTH_AAAC0006-1",
+    "SYNTH_AAAC0007-1",
+    "SYNTH_AAAC0008-1",
+    "SYNTH_AAAC0009-1",
+    "SYNTH_AAAC0010-1",
+    "SYNTH_AAAC0011-1",
+    "SYNTH_AAAC0012-1"
+  ],
+  "gene_symbols": [
+    "ACTB",
+    "GAPDH",
+    "B2M",
+    "RPLP0",
+    "HSPA5",
+    "MDM2",
+    "TP53",
+    "HSP90B1",
+    "CALR",
+    "SMAD3",
+    "PDIA4",
+    "CA12",
+    "FNDC3B",
+    "AREG",
+    "PTPRJ",
+    "PABPC1",
+    "SPTBN1",
+    "SOD2",
+    "PTK2",
+    "MYC",
+    "JUN",
+    "FOS",
+    "CD3D",
+    "CD3E",
+    "IL7R",
+    "CCL5",
+    "NKG7",
+    "MS4A1",
+    "CD79A",
+    "MZB1",
+    "CD74",
+    "HLA-DRA",
+    "LST1",
+    "FCGR3A",
+    "LYZ",
+    "S100A8",
+    "S100A9",
+    "FCN1",
+    "EPCAM",
+    "KRT8"
+  ],
+  "count_matrix_transpose_equivalent": true,
+  "control_sample_available": true,
+  "control_sample_description": "Synthetic untreated vehicle control, not laboratory data.",
+  "files": {
+    "h5ad/SYNTH-CG-001.h5ad": {
+      "size_bytes": 76328,
+      "sha256": "653a60e20125a6f854ec2236694dd8fb76f38f3b8a3bd5c98d9bc16a295c7e75"
+    },
+    "10x/matrix.mtx": {
+      "size_bytes": 3415,
+      "sha256": "e685bcfd4baca247a434f758e7e8c69f26cffe7f6f4191516ec76cb530546447"
+    },
+    "10x/features.tsv": {
+      "size_bytes": 1542,
+      "sha256": "e54983f5fd4e857264b378180b5ca4163c10f41b7cd8b7c9bb6f5246cb58f740"
+    },
+    "10x/barcodes.tsv": {
+      "size_bytes": 204,
+      "sha256": "53dc269bdfecd61c5f6e14265dd483585a19e350e010a4e6c80a22f80b3f2d29"
+    },
+    "10x/cell_annotations.csv": {
+      "size_bytes": 916,
+      "sha256": "aa02fa60276c97f1774f0e7b0a7323026b69b2dd5eb0b100ad990d063727a8b2"
+    },
+    "LAB_METADATA_FOR_UPLOAD.md": {
+      "size_bytes": 1380,
+      "sha256": "6d76e760714aef63e8d935553608990904ac6a219f3db5894916cceec3d47105"
+    },
+    "MODEL_VALIDATION_PLAN.md": {
+      "size_bytes": 2713,
+      "sha256": "7c1cd9dd63f3581aaeafbfba7a8421eb56e72e0ca460515486ea4f6b618e833b"
+    },
+    "README.md": {
+      "size_bytes": 1236,
+      "sha256": "9e4542e5a62e6cba40112c6dc18a8c1b56cc360ae833314e56496aa5fd0205f7"
+    },
+    "mock_model_cases.json": {
+      "size_bytes": 1051,
+      "sha256": "466e3ef33886b620d25dd90143e036a23562882e263873f19ae0dccb84f1c48e"
+    }
+  },
+  "scientific_limitations": [
+    "Synthetic integer counts are not lab measurements.",
+    "No experimental QC, normalization or decoder compatibility was performed.",
+    "Not valid patient data or validated scientific input."
+  ]
+}
