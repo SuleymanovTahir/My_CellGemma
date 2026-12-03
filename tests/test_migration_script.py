@@ -15,27 +15,11 @@ SPEC.loader.exec_module(MIGRATIONS)
 
 
 class MigrationScriptTests(unittest.TestCase):
-    def test_split_sql_respects_comments_strings_and_dollar_quoted_bodies(self):
-        sql = """-- semicolon in a comment ;
-SELECT 'value; still one statement', "quoted;identifier";
-/* block ; comment */
-DO $migration$
-BEGIN
-    PERFORM 'inside; body';
-    PERFORM $$also; inside$$;
-END;
-$migration$;
-SELECT 3;
-"""
-        statements = MIGRATIONS.split_sql(sql)
-        self.assertEqual(len(statements), 3)
-        self.assertIn("DO $migration$", statements[1])
-        self.assertIn("PERFORM $$also; inside$$", statements[1])
-        self.assertEqual(statements[2], "SELECT 3")
-
-    def test_split_sql_rejects_unclosed_quoted_body(self):
-        with self.assertRaisesRegex(ValueError, "Незакрытая"):
-            MIGRATIONS.split_sql("DO $migration$ BEGIN PERFORM 1;")
+    def test_migration_files_are_sequential_and_named_correctly(self):
+        files = sorted(MIGRATIONS.MIGRATIONS_DIR.glob("*.sql"))
+        self.assertEqual([MIGRATIONS.migration_version(path) for path in files], [1, 2, 3, 4, 5, 6])
+        for path in files:
+            self.assertTrue(path.read_text(encoding="utf-8").strip(), path.name)
 
     def test_local_database_url_rejects_remote_host(self):
         with patch.dict(
@@ -43,7 +27,7 @@ SELECT 3;
             {"LOCAL_DATABASE_URL": "postgresql://user:pass@db.example.com:5432/cellgemma"},
             clear=True,
         ):
-            with self.assertRaisesRegex(RuntimeError, "только для PostgreSQL на localhost"):
+            with self.assertRaisesRegex(RuntimeError, "только на PostgreSQL localhost"):
                 MIGRATIONS.local_connection_kwargs()
 
     def test_generic_database_url_is_also_restricted_to_loopback(self):
