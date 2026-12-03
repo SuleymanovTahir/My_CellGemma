@@ -25,11 +25,12 @@ class MigrationScriptTests(unittest.TestCase):
         for path in sorted(MIGRATIONS.MIGRATIONS_DIR.glob("*.sql")):
             sql = path.read_text(encoding="utf-8")
             self.assertEqual(
-                sql.count("$") % 2,
-                0,
-                f"{path.name} has an unpaired $ PL/pgSQL delimiter",
+                sql.count("AS $$"),
+                sql.count("$$;"),
+                f"{path.name} has an unbalanced PL/pgSQL body delimiter",
             )
             self.assertNotIn("AS $\\n", sql, f"{path.name} contains a broken AS $ delimiter")
+            self.assertNotIn("\\n$;", sql, f"{path.name} contains a broken closing dollar delimiter")
 
     def test_local_database_url_rejects_remote_host(self):
         with patch.dict(
