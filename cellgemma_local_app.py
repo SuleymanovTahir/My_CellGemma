@@ -947,17 +947,39 @@ def page_history() -> None:
                 if not new_cell_type.strip():
                     st.error("Укажи название типа клеток.")
                 else:
-                    execute(
-                        """
-                        INSERT INTO cellgemma.dataset_cell_types
-                            (dataset_id, cell_type, cell_count, annotation_source, description)
-                        VALUES (%s, %s, %s, 'manual', %s)
-                        ON CONFLICT (dataset_id, cell_type)
-                        DO UPDATE SET cell_count = EXCLUDED.cell_count,
-                                      description = EXCLUDED.description
-                        """,
-                        (selected_id, new_cell_type.strip(), int(new_cell_count), new_cell_description),
-                    )
+                    with local_db_connection() as conn:
+                        with conn.transaction():
+                            existing_type = conn.execute(
+                                """
+                                SELECT dataset_cell_type_id, cell_count, description
+                                FROM cellgemma.dataset_cell_types
+                                WHERE dataset_id = %s AND cell_type = %s
+                                """,
+                                (selected_id, new_cell_type.strip()),
+                            ).fetchone()
+                            conn.execute(
+                                """
+                                INSERT INTO cellgemma.dataset_cell_types
+                                    (dataset_id, cell_type, cell_count, annotation_source, description)
+                                VALUES (%s, %s, %s, 'manual', %s)
+                                ON CONFLICT (dataset_id, cell_type)
+                                DO UPDATE SET cell_count = EXCLUDED.cell_count,
+                                              description = EXCLUDED.description
+                                """,
+                                (selected_id, new_cell_type.strip(), int(new_cell_count), new_cell_description),
+                            )
+                            audit_change(
+                                conn, "dataset_cell_type",
+                                int(existing_type["dataset_cell_type_id"]) if existing_type else int(selected_id),
+                                "update" if existing_type else "create",
+                                old_values=dict(existing_type) if existing_type else None,
+                                new_values={
+                                    "dataset_id": int(selected_id),
+                                    "cell_type": new_cell_type.strip(),
+                                    "cell_count": int(new_cell_count),
+                                    "description": new_cell_description,
+                                },
+                            )
                     st.success("Тип клеток добавлен или обновлён.")
                     st.rerun()
             if cell_type_rows:
@@ -978,14 +1000,21 @@ def page_history() -> None:
                     )
                     update_type = st.form_submit_button("Сохранить описание")
                 if update_type:
-                    execute(
-                        """
-                        UPDATE cellgemma.dataset_cell_types
-                        SET description = %s
-                        WHERE dataset_cell_type_id = %s
-                        """,
-                        (type_description, selected_type["dataset_cell_type_id"]),
-                    )
+                    with local_db_connection() as conn:
+                        with conn.transaction():
+                            conn.execute(
+                                """
+                                UPDATE cellgemma.dataset_cell_types
+                                SET description = %s
+                                WHERE dataset_cell_type_id = %s
+                                """,
+                                (type_description, selected_type["dataset_cell_type_id"]),
+                            )
+                            audit_change(
+                                conn, "dataset_cell_type", int(selected_type["dataset_cell_type_id"]), "update",
+                                old_values={"cell_type": selected_type["cell_type"], "description": selected_type.get("description")},
+                                new_values={"cell_type": selected_type["cell_type"], "description": type_description},
+                            )
                     st.success("Описание типа клеток сохранено.")
                     st.rerun()
                 used_in_conditions = query_one(
@@ -1010,10 +1039,16 @@ def page_history() -> None:
                         if delete_type_confirm != f"DELETE CELL TYPE {selected_type['cell_type']}":
                             st.error("Подтверждение не совпадает.")
                         else:
-                            execute(
-                                "DELETE FROM cellgemma.dataset_cell_types WHERE dataset_cell_type_id = %s",
-                                (selected_type["dataset_cell_type_id"],),
-                            )
+                            with local_db_connection() as conn:
+                                with conn.transaction():
+                                    conn.execute(
+                                        "DELETE FROM cellgemma.dataset_cell_types WHERE dataset_cell_type_id = %s",
+                                        (selected_type["dataset_cell_type_id"],),
+                                    )
+                                    audit_change(
+                                        conn, "dataset_cell_type", int(selected_type["dataset_cell_type_id"]), "delete",
+                                        old_values={"dataset_id": int(selected_id), "cell_type": selected_type["cell_type"]},
+                                    )
                             st.success("Тип клеток удалён из метаданных. Исходная таблица аннотаций не изменялась.")
                             st.rerun()
         else:
@@ -1031,13 +1066,19 @@ def page_history() -> None:
                 create = st.form_submit_button("Создать пакет")
             if create:
                 with local_db_connection() as conn:
-                    conn.execute(
-                        """
-                        INSERT INTO cellgemma.analysis_batches (dataset_id, batch_name, notes)
-                        VALUES (%s, %s, %s)
-                        """,
-                        (label_map[selected], batch_name.strip() or None, notes),
-                    )
+                    with conn.transaction():
+                        new_batch_id = conn.execute(
+                            """
+                            INSERT INTO cellgemma.analysis_batches (dataset_id, batch_name, notes)
+                            VALUES (%s, %s, %s)
+                            RETURNING batch_id
+                            """,
+                            (label_map[selected], batch_name.strip() or None, notes),
+                        ).fetchone()["batch_id"]
+                        audit_change(
+                            conn, "batch", int(new_batch_id), "create",
+                            new_values={"dataset_id": int(label_map[selected]), "batch_name": batch_name.strip() or None, "notes": notes},
+                        )
                 st.success("Пакет создан как черновик. Добавь в него условия воздействия.")
                 st.rerun()
 
@@ -1153,7 +1194,7 @@ def page_history() -> None:
                         "admin_note": condition_note,
                     }
                     with local_db_connection() as conn:
-                        conn.execute(
+                        new_condition_id = conn.execute(
                             """
                             INSERT INTO cellgemma.batch_conditions (
                                 batch_id, sort_order, condition_type, compound_id,
@@ -1162,6 +1203,7 @@ def page_history() -> None:
                                 replicate_number, exact_prompt_inputs
                             )
                             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            RETURNING condition_id
                             """,
                             (
                                 bid, next_order, condition_type,
@@ -1172,6 +1214,18 @@ def page_history() -> None:
                                 concentration_unit if condition_type == "drug" else None,
                                 int(replicate_number), Jsonb(prompt_inputs),
                             ),
+                        ).fetchone()["condition_id"]
+                        audit_change(
+                            conn, "batch_condition", int(new_condition_id), "create",
+                            new_values={
+                                "batch_id": int(bid),
+                                "condition_type": condition_type,
+                                "compound_name": selected_compound["display_name"] if condition_type == "drug" else None,
+                                "concentration_value": concentration if condition_type == "drug" else None,
+                                "concentration_unit": concentration_unit if condition_type == "drug" else None,
+                                "replicate_number": int(replicate_number),
+                                "exact_prompt_inputs": prompt_inputs,
+                            },
                         )
                     st.success("Условие добавлено. Оно пока не запускалось на модели.")
                     st.rerun()
@@ -1226,20 +1280,39 @@ def page_history() -> None:
                                 **saved_prompt,
                                 "selected_cell_type": None if edited_cell_type == "Все типы клеток" else edited_cell_type,
                             }
-                            execute(
-                                """
-                                UPDATE cellgemma.batch_conditions
-                                SET concentration_value = %s, concentration_unit = %s,
-                                    replicate_number = %s, exact_prompt_inputs = %s
-                                WHERE condition_id = %s
-                                """,
-                                (
-                                    edited_concentration if selected_condition["condition_type"] == "drug" else None,
-                                    edited_unit if selected_condition["condition_type"] == "drug" else None,
-                                    int(edited_replicate), Jsonb(prompt_inputs),
-                                    selected_condition["condition_id"],
-                                ),
-                            )
+                            with local_db_connection() as conn:
+                                with conn.transaction():
+                                    conn.execute(
+                                        """
+                                        UPDATE cellgemma.batch_conditions
+                                        SET concentration_value = %s, concentration_unit = %s,
+                                            replicate_number = %s, exact_prompt_inputs = %s
+                                        WHERE condition_id = %s
+                                        """,
+                                        (
+                                            edited_concentration if selected_condition["condition_type"] == "drug" else None,
+                                            edited_unit if selected_condition["condition_type"] == "drug" else None,
+                                            int(edited_replicate), Jsonb(prompt_inputs),
+                                            selected_condition["condition_id"],
+                                        ),
+                                    )
+                                    audit_change(
+                                        conn, "batch_condition", int(selected_condition["condition_id"]), "update",
+                                        old_values={
+                                            "compound_name": selected_condition["compound_name_snapshot"],
+                                            "concentration_value": selected_condition["concentration_value"],
+                                            "concentration_unit": selected_condition["concentration_unit"],
+                                            "replicate_number": selected_condition["replicate_number"],
+                                            "exact_prompt_inputs": saved_prompt,
+                                        },
+                                        new_values={
+                                            "compound_name": selected_condition["compound_name_snapshot"],
+                                            "concentration_value": edited_concentration if selected_condition["condition_type"] == "drug" else None,
+                                            "concentration_unit": edited_unit if selected_condition["condition_type"] == "drug" else None,
+                                            "replicate_number": int(edited_replicate),
+                                            "exact_prompt_inputs": prompt_inputs,
+                                        },
+                                    )
                             st.success("Условие обновлено.")
                             st.rerun()
                     confirm_condition = st.text_input(
@@ -1250,10 +1323,22 @@ def page_history() -> None:
                         if confirm_condition != f"DELETE CONDITION {selected_condition['condition_id']}":
                             st.error("Подтверждение не совпадает.")
                         else:
-                            execute(
-                                "DELETE FROM cellgemma.batch_conditions WHERE condition_id = %s",
-                                (selected_condition["condition_id"],),
-                            )
+                            with local_db_connection() as conn:
+                                with conn.transaction():
+                                    conn.execute(
+                                        "DELETE FROM cellgemma.batch_conditions WHERE condition_id = %s",
+                                        (selected_condition["condition_id"],),
+                                    )
+                                    audit_change(
+                                        conn, "batch_condition", int(selected_condition["condition_id"]), "delete",
+                                        old_values={
+                                            "batch_id": int(bid),
+                                            "condition_type": selected_condition["condition_type"],
+                                            "compound_name": selected_condition["compound_name_snapshot"],
+                                            "concentration_value": selected_condition["concentration_value"],
+                                            "concentration_unit": selected_condition["concentration_unit"],
+                                        },
+                                    )
                             st.success("Условие удалено.")
                             st.rerun()
                 else:
@@ -1274,6 +1359,10 @@ def page_history() -> None:
                 else:
                     with local_db_connection() as conn:
                         with conn.transaction():
+                            audit_change(
+                                conn, "batch", int(bid), "delete",
+                                old_values={"batch_name": batch_row["batch_name"], "dataset_id": int(batch_row["dataset_id"])},
+                            )
                             conn.execute("DELETE FROM cellgemma.batch_conditions WHERE batch_id = %s", (bid,))
                             conn.execute("DELETE FROM cellgemma.analysis_events WHERE batch_id = %s", (bid,))
                             conn.execute("DELETE FROM cellgemma.analysis_errors WHERE batch_id = %s", (bid,))
@@ -1372,13 +1461,24 @@ def page_history() -> None:
             if not compound_name.strip():
                 st.error("Укажи название препарата.")
             else:
-                execute(
-                    """
-                    INSERT INTO cellgemma.compounds (display_name, smiles, external_identifier, notes)
-                    VALUES (%s, %s, %s, %s)
-                    """,
-                    (compound_name.strip(), smiles.strip() or None, external_id.strip() or None, compound_notes),
-                )
+                with local_db_connection() as conn:
+                    with conn.transaction():
+                        new_compound_id = conn.execute(
+                            """
+                            INSERT INTO cellgemma.compounds (display_name, smiles, external_identifier, notes)
+                            VALUES (%s, %s, %s, %s)
+                            RETURNING compound_id
+                            """,
+                            (compound_name.strip(), smiles.strip() or None, external_id.strip() or None, compound_notes),
+                        ).fetchone()["compound_id"]
+                        audit_change(
+                            conn, "compound", int(new_compound_id), "create",
+                            new_values={
+                                "display_name": compound_name.strip(),
+                                "smiles": smiles.strip() or None,
+                                "external_identifier": external_id.strip() or None,
+                            },
+                        )
                 st.success("Препарат добавлен.")
                 st.rerun()
         if compounds:
@@ -1396,19 +1496,44 @@ def page_history() -> None:
                 new_notes = st.text_area("Заметки", value=current_compound["notes"] or "")
                 update_compound = st.form_submit_button("Сохранить препарат")
             if update_compound:
-                execute(
-                    """
-                    UPDATE cellgemma.compounds
-                    SET display_name = %s, smiles = %s, external_identifier = %s, notes = %s
-                    WHERE compound_id = %s
-                    """,
-                    (new_name.strip(), new_smiles.strip() or None, new_external.strip() or None, new_notes, selected_compound_id),
-                )
+                with local_db_connection() as conn:
+                    with conn.transaction():
+                        conn.execute(
+                            """
+                            UPDATE cellgemma.compounds
+                            SET display_name = %s, smiles = %s, external_identifier = %s, notes = %s
+                            WHERE compound_id = %s
+                            """,
+                            (new_name.strip(), new_smiles.strip() or None, new_external.strip() or None, new_notes, selected_compound_id),
+                        )
+                        audit_change(
+                            conn, "compound", int(selected_compound_id), "update",
+                            old_values={
+                                "display_name": current_compound["display_name"],
+                                "smiles": current_compound["smiles"],
+                                "external_identifier": current_compound["external_identifier"],
+                            },
+                            new_values={
+                                "display_name": new_name.strip(),
+                                "smiles": new_smiles.strip() or None,
+                                "external_identifier": new_external.strip() or None,
+                            },
+                        )
                 st.success("Карточка препарата обновлена.")
                 st.rerun()
             if st.button("Удалить препарат, если он ещё не используется", key="delete_compound"):
                 try:
-                    execute("DELETE FROM cellgemma.compounds WHERE compound_id = %s", (selected_compound_id,))
+                    with local_db_connection() as conn:
+                        with conn.transaction():
+                            audit_change(
+                                conn, "compound", int(selected_compound_id), "delete",
+                                old_values={
+                                    "display_name": current_compound["display_name"],
+                                    "smiles": current_compound["smiles"],
+                                    "external_identifier": current_compound["external_identifier"],
+                                },
+                            )
+                            conn.execute("DELETE FROM cellgemma.compounds WHERE compound_id = %s", (selected_compound_id,))
                     st.success("Препарат удалён.")
                     st.rerun()
                 except Exception:
