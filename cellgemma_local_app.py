@@ -33,7 +33,7 @@ from cellgemma_local_core import (
 ROOT = Path(__file__).resolve().parent
 ENV_FILE = ROOT / ".env"
 DATA_DIR = ROOT / "Мои_данные" / "2_Данные_о_клетках_scRNA-seq" / "web_uploads"
-REQUIRED_SCHEMA_VERSION = 5
+REQUIRED_SCHEMA_VERSION = 6
 MAX_SAMPLE_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_SINGLE_UPLOAD_BYTES = 128 * 1024 * 1024
 
@@ -138,7 +138,7 @@ def show_db_setup_hint(error: str | None = None, version: int = 0) -> None:
         st.code(error)
     st.markdown(
         "Сначала обнови проект, установи зависимости и примени миграции. "
-        "Админка ожидает версию схемы **5**."
+        "Админка ожидает версию схемы **6**."
     )
     st.code(
         "cd ~/cellgemma-m4\n"
@@ -329,6 +329,7 @@ def parse_upload_for_10x(
     annotations_file,
     barcode_column: str,
     cell_type_column: str,
+    matrix_scale: str = "unknown",
 ) -> tuple[dict, dict, list[dict], list[tuple[str, str, bytes]]]:
     with tempfile.TemporaryDirectory(prefix="cellgemma_10x_check_") as temp_dir:
         temp = Path(temp_dir)
@@ -348,7 +349,8 @@ def parse_upload_for_10x(
             assets.append((role, name, data))
 
         matrix_info = validate_10x_files(
-            paths["matrix_mtx"], paths["features_tsv"], paths["barcodes_tsv"]
+            paths["matrix_mtx"], paths["features_tsv"], paths["barcodes_tsv"],
+            matrix_scale=matrix_scale,
         )
         annotation_data = annotations_file.getvalue()
         annotation_info = validate_cell_annotations(
@@ -525,21 +527,39 @@ def page_upload() -> None:
                 from cellgemma_local_core import read_annotation_frame
                 frame = read_annotation_frame(annotations_file.getvalue(), annotations_file.name)
                 columns = [str(column) for column in frame.columns]
-                barcode_guess = next((x for x in columns if x.lower() in {"barcode", "barcodes", "cell_id", "cell"}), columns[0])
-                type_guess = next((x for x in columns if "cell" in x.lower() and "type" in x.lower()), columns[-1])
+                if not columns:
+                    raise ValueError("В таблице аннотаций не найдены колонки.")
+                barcode_guess = next(
+                    (x for x in columns if x.lower() in {"barcode", "barcodes", "cell_id", "cell"}),
+                    None,
+                )
+                type_guess = next(
+                    (x for x in columns if x.lower() in {"cell_type", "celltype", "cell_type_label", "cell_ontology_class"}),
+                    None,
+                )
+                barcode_options = ["— выбери колонку —", *columns]
                 a, b = st.columns(2)
                 with a:
-                    barcode_column = st.selectbox(
+                    barcode_selection = st.selectbox(
                         "Колонка barcode",
-                        columns,
-                        index=columns.index(barcode_guess),
+                        barcode_options,
+                        index=barcode_options.index(barcode_guess) if barcode_guess else 0,
+                        key="annotation_barcode_column",
                     )
+                    barcode_column = None if barcode_selection.startswith("—") else barcode_selection
+                type_candidates = [column for column in columns if column != barcode_column]
+                type_options = ["— выбери колонку —", *type_candidates]
                 with b:
-                    cell_type_column = st.selectbox(
+                    type_selection = st.selectbox(
                         "Колонка типа клеток",
-                        columns,
-                        index=columns.index(type_guess),
+                        type_options,
+                        index=type_options.index(type_guess) if type_guess in type_candidates else 0,
+                        key="annotation_cell_type_column",
+                        disabled=not barcode_column or not type_candidates,
                     )
+                    cell_type_column = None if type_selection.startswith("—") else type_selection
+                if not type_candidates and barcode_column:
+                    st.error("Для barcode и типа клетки нужны две разные колонки.")
                 st.dataframe(frame.head(8), use_container_width=True, hide_index=True)
             except Exception as exc:
                 st.error(f"Не удалось прочитать таблицу аннотаций: {exc}")
@@ -629,7 +649,10 @@ def page_upload() -> None:
                         temp_file.write(h5ad_file.getvalue())
                         temp_file.flush()
                         progress.progress(35, text="Проверка структуры, матрицы и аннотаций H5AD")
-                        metadata = inspect_h5ad(Path(temp_file.name), cell_type_column, matrix_source=matrix_source)
+                        metadata = inspect_h5ad(
+                            Path(temp_file.name), cell_type_column,
+                            matrix_source=matrix_source, matrix_scale=matrix_scale,
+                        )
                     metadata["selected_matrix_source"] = matrix_source
                     cell_types = metadata["cell_types"]
                     metadata["input_type"] = "h5ad"
@@ -643,7 +666,7 @@ def page_upload() -> None:
                     progress.progress(10, text="Проверка размеров и структуры файлов 10x")
                     matrix_info, annotation_info, cell_types, assets = parse_upload_for_10x(
                         matrix_file, features_file, barcodes_file, annotations_file,
-                        barcode_column, cell_type_column,
+                        barcode_column, cell_type_column, matrix_scale,
                     )
                     metadata = {
                         "input_type": "10x",
