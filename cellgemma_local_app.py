@@ -957,7 +957,7 @@ def page_history() -> None:
                                 """,
                                 (selected_id, new_cell_type.strip()),
                             ).fetchone()
-                            conn.execute(
+                            saved_type_id = conn.execute(
                                 """
                                 INSERT INTO cellgemma.dataset_cell_types
                                     (dataset_id, cell_type, cell_count, annotation_source, description)
@@ -965,12 +965,13 @@ def page_history() -> None:
                                 ON CONFLICT (dataset_id, cell_type)
                                 DO UPDATE SET cell_count = EXCLUDED.cell_count,
                                               description = EXCLUDED.description
+                                RETURNING dataset_cell_type_id
                                 """,
                                 (selected_id, new_cell_type.strip(), int(new_cell_count), new_cell_description),
-                            )
+                            ).fetchone()["dataset_cell_type_id"]
                             audit_change(
                                 conn, "dataset_cell_type",
-                                int(existing_type["dataset_cell_type_id"]) if existing_type else int(selected_id),
+                                int(saved_type_id),
                                 "update" if existing_type else "create",
                                 old_values=dict(existing_type) if existing_type else None,
                                 new_values={
@@ -1021,9 +1022,12 @@ def page_history() -> None:
                     """
                     SELECT COUNT(*) AS n
                     FROM cellgemma.batch_conditions
-                    WHERE exact_prompt_inputs->>'selected_cell_type' = %s
+                    FROM cellgemma.analysis_batches b
+                    JOIN cellgemma.batch_conditions c USING (batch_id)
+                    WHERE b.dataset_id = %s
+                      AND c.exact_prompt_inputs->>'selected_cell_type' = %s
                     """,
-                    (selected_type["cell_type"],),
+                    (selected_id, selected_type["cell_type"]),
                 )["n"]
                 if used_in_conditions:
                     st.caption("Тип уже указан в условиях пакетов; удаление запрещено.")
@@ -1294,7 +1298,10 @@ def page_history() -> None:
                         )
                         save_condition = st.form_submit_button(
                             "Сохранить условие",
-                            disabled=(selected_condition["condition_type"] == "drug" and edited_compound is None),
+                            disabled=(
+                                selected_condition["condition_type"] == "drug"
+                                and (edited_compound is None or not edited_compound["smiles"])
+                            ),
                         )
                     if save_condition:
                         if selected_condition["condition_type"] == "drug" and edited_concentration <= 0:
