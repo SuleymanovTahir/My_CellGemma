@@ -5,6 +5,8 @@ import hashlib
 import json
 import math
 import re
+import sqlite3
+import tempfile
 from pathlib import Path
 from typing import Any, BinaryIO, TextIO
 
@@ -114,8 +116,24 @@ def validate_10x_files(matrix_path: Path, features_path: Path, barcodes_path: Pa
                 f"Размер матрицы по столбцам ({n_barcodes}) не совпадает с числом barcodes ({len(barcodes)})."
             )
 
+        if declared_nnz > 50_000_000:
+            raise ValueError(
+                "В matrix.mtx более 50 млн ненулевых записей. "
+                "Для такого набора нужен отдельный потоковый импорт с расширенным лимитом."
+            )
+
         observed_nnz = 0
-        for line_number, line in enumerate(handle, start=1):
+        with tempfile.TemporaryDirectory(prefix="cellgemma_matrix_check_") as duplicate_dir:
+            duplicate_db = sqlite3.connect(str(Path(duplicate_dir) / "coordinates.sqlite"))
+            try:
+                duplicate_db.execute("PRAGMA journal_mode=OFF")
+                duplicate_db.execute("PRAGMA synchronous=OFF")
+                duplicate_db.execute(
+                    "CREATE TABLE seen_coordinates ("
+                    "row_index INTEGER NOT NULL, column_index INTEGER NOT NULL, "
+                    "PRIMARY KEY (row_index, column_index)) WITHOUT ROWID"
+                )
+                for line_number, line in enumerate(handle, start=1):
             stripped = line.strip()
             if not stripped or stripped.startswith("%"):
                 continue
@@ -145,14 +163,27 @@ def validate_10x_files(matrix_path: Path, features_path: Path, barcodes_path: Pa
                         f"Некорректное числовое значение matrix.mtx около строки {line_number}."
                     ) from exc
 
-            if not (1 <= row_index <= n_features and 1 <= column_index <= n_barcodes):
-                raise ValueError(f"Индекс за пределами матрицы около строки {line_number}.")
-            if numeric_type == "real":
-                if not math.isfinite(value) or value < 0:
-                    raise ValueError(f"Найдено отрицательное или нечисловое значение около строки {line_number}.")
-            elif value < 0:
-                raise ValueError(f"Найдено отрицательное значение около строки {line_number}.")
-            observed_nnz += 1
+                    if not (1 <= row_index <= n_features and 1 <= column_index <= n_barcodes):
+                        raise ValueError(f"Индекс за пределами матрицы около строки {line_number}.")
+                    if numeric_type == "real":
+                        if not math.isfinite(value) or value < 0:
+                            raise ValueError(f"Найдено отрицательное или нечисловое значение около строки {line_number}.")
+                    elif value < 0:
+                        raise ValueError(f"Найдено отрицательное значение около строки {line_number}.")
+
+                    try:
+                        duplicate_db.execute(
+                            "INSERT INTO seen_coordinates (row_index, column_index) VALUES (?, ?)",
+                            (row_index, column_index),
+                        )
+                    except sqlite3.IntegrityError as exc:
+                        raise ValueError(
+                            f"В matrix.mtx повторяется координата gene={row_index}, cell={column_index} "
+                            f"(около строки {line_number})."
+                        ) from exc
+                    observed_nnz += 1
+            finally:
+                duplicate_db.close()
 
         if observed_nnz != declared_nnz:
             raise ValueError(
@@ -234,6 +265,7 @@ def inspect_h5ad(
     *,
     matrix_source: str = "X",
     scan_matrix: bool = True,
+    matrix_scale: str = "unknown",
 ) -> dict[str, Any]:
     """Inspect an explicitly selected H5AD matrix without inferring its biological meaning."""
     import anndata as ad
@@ -291,6 +323,7 @@ def inspect_h5ad(
             "matrix_source": matrix_source,
             "matrix_shape": [int(matrix.shape[0]), int(matrix.shape[1])],
             "matrix_validation": "passed",
+            "matrix_scale_checked": matrix_scale,
         }
 
         if scan_matrix:
@@ -305,6 +338,13 @@ def inspect_h5ad(
                     raise ValueError(
                         f"В выбранной матрице H5AD ({matrix_source}) обнаружены отрицательные значения."
                     )
+                if matrix_scale == "raw_umi_counts" and values.size:
+                    rounded = np.rint(values)
+                    if not np.allclose(values, rounded, rtol=0.0, atol=1e-8):
+                        raise ValueError(
+                            f"Для шкалы raw UMI/counts матрица {matrix_source} содержит дробные значения. "
+                            "Проверь у лаборатории, действительно ли выбранный слой является исходными counts."
+                        )
         else:
             result["matrix_validation"] = "not_run_in_preview"
 
