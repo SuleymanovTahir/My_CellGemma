@@ -1460,12 +1460,21 @@ def page_history() -> None:
                     "Она должна остаться неполной; для продолжения создаётся новая связанная попытка."
                 )
             run_note = query_one("SELECT admin_note FROM cellgemma.analysis_runs WHERE run_id = %s", (run_id,))
-            run_note = query_one("SELECT admin_note FROM cellgemma.analysis_runs WHERE run_id = %s", (run_id,))
             with st.form("edit_run_note"):
                 note = st.text_area("Внутренняя заметка", value=run_note["admin_note"] or "")
                 save_note = st.form_submit_button("Сохранить заметку")
             if save_note:
-                execute("UPDATE cellgemma.analysis_runs SET admin_note = %s WHERE run_id = %s", (note, run_id))
+                with local_db_connection() as conn:
+                    with conn.transaction():
+                        conn.execute(
+                            "UPDATE cellgemma.analysis_runs SET admin_note = %s WHERE run_id = %s",
+                            (note, run_id),
+                        )
+                        audit_change(
+                            conn, "analysis_run", int(run_id), "update",
+                            old_values={"admin_note": run_note["admin_note"]},
+                            new_values={"admin_note": note},
+                        )
                 st.success("Заметка сохранена.")
                 st.rerun()
             st.caption("Удаление попытки удаляет связанные вычисленные строки и историю её проверок.")
