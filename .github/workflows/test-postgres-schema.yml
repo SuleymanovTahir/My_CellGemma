@@ -80,7 +80,7 @@ jobs:
                       "SELECT version FROM cellgemma.schema_migrations"
                   ).fetchall()
               }
-              assert versions == {1, 2, 3, 4, 5}, f"Unexpected migration versions: {versions}"
+              assert versions == {1, 2, 3, 4, 5, 6}, f"Unexpected migration versions: {versions}"
 
               columns = {
                   row[0]
@@ -355,6 +355,147 @@ jobs:
                   pass
               else:
                   raise AssertionError("decoder_gene_values accepted a duplicate rank in the same direction")
+
+              # A change to the exact condition prompt must invalidate the approved run.
+              run2 = connection.execute(
+                  """
+                  INSERT INTO cellgemma.analysis_runs (condition_id, attempt_number)
+                  VALUES (%s, 2)
+                  RETURNING run_id
+                  """,
+                  (condition_id,),
+              ).fetchone()[0]
+              connection.execute(
+                  """
+                  INSERT INTO cellgemma.analysis_run_validations
+                      (run_id, validation_kind, validation_round, status, validator_version, checks)
+                  VALUES
+                      (%s, 'parser_consistency', 1, 'passed', 'parser-v1',
+                       jsonb_build_object('independent', TRUE, 'result_sha256', repeat('c', 64), 'validator_sha256', repeat('1', 64))),
+                      (%s, 'parser_consistency', 2, 'passed', 'parser-v2',
+                       jsonb_build_object('independent', TRUE, 'result_sha256', repeat('c', 64), 'validator_sha256', repeat('2', 64))),
+                      (%s, 'decoder_consistency', 1, 'passed', 'decoder-v1',
+                       jsonb_build_object('independent', TRUE, 'result_sha256', repeat('c', 64), 'validator_sha256', repeat('3', 64))),
+                      (%s, 'decoder_consistency', 2, 'passed', 'decoder-v2',
+                       jsonb_build_object('independent', TRUE, 'result_sha256', repeat('c', 64), 'validator_sha256', repeat('4', 64)))
+                  """,
+                  (run2, run2, run2, run2),
+              )
+              connection.execute(
+                  """
+                  UPDATE cellgemma.analysis_runs
+                  SET status = 'completed', is_complete = TRUE,
+                      response_validation_status = 'valid',
+                      numeric_reconstruction_status = 'available',
+                      decoder_compatibility_status = 'compatible',
+                      finish_reason = 'stop', model_name = 'ci-model',
+                      model_revision = 'ci-revision'
+                  WHERE run_id = %s
+                  """,
+                  (run2,),
+              )
+              connection.execute(
+                  "UPDATE cellgemma.analysis_runs SET result_fingerprint = repeat('c', 64) WHERE run_id = %s",
+                  (run2,),
+              )
+              connection.execute(
+                  """
+                  UPDATE cellgemma.batch_conditions
+                  SET exact_prompt_inputs = jsonb_build_object('selected_cell_type', 'changed-cell-type')
+                  WHERE condition_id = %s
+                  """,
+                  (condition_id,),
+              )
+              invalidated_condition_run = connection.execute(
+                  """
+                  SELECT result_fingerprint, is_complete, response_validation_status
+                  FROM cellgemma.analysis_runs WHERE run_id = %s
+                  """,
+                  (run2,),
+              ).fetchone()
+              assert invalidated_condition_run == (None, False, "not_checked"), (
+                  f"Condition metadata change did not invalidate run: {invalidated_condition_run}"
+              )
+
+              # Changing scientific run metadata after approval also invalidates the hash.
+              run3 = connection.execute(
+                  """
+                  INSERT INTO cellgemma.analysis_runs (condition_id, attempt_number)
+                  VALUES (%s, 3)
+                  RETURNING run_id
+                  """,
+                  (condition_id,),
+              ).fetchone()[0]
+              connection.execute(
+                  """
+                  INSERT INTO cellgemma.analysis_run_validations
+                      (run_id, validation_kind, validation_round, status, validator_version, checks)
+                  VALUES
+                      (%s, 'parser_consistency', 1, 'passed', 'parser-v1',
+                       jsonb_build_object('independent', TRUE, 'result_sha256', repeat('d', 64), 'validator_sha256', repeat('1', 64))),
+                      (%s, 'parser_consistency', 2, 'passed', 'parser-v2',
+                       jsonb_build_object('independent', TRUE, 'result_sha256', repeat('d', 64), 'validator_sha256', repeat('2', 64))),
+                      (%s, 'decoder_consistency', 1, 'passed', 'decoder-v1',
+                       jsonb_build_object('independent', TRUE, 'result_sha256', repeat('d', 64), 'validator_sha256', repeat('3', 64))),
+                      (%s, 'decoder_consistency', 2, 'passed', 'decoder-v2',
+                       jsonb_build_object('independent', TRUE, 'result_sha256', repeat('d', 64), 'validator_sha256', repeat('4', 64)))
+                  """,
+                  (run3, run3, run3, run3),
+              )
+              connection.execute(
+                  """
+                  UPDATE cellgemma.analysis_runs
+                  SET status = 'completed', is_complete = TRUE,
+                      response_validation_status = 'valid',
+                      numeric_reconstruction_status = 'available',
+                      decoder_compatibility_status = 'compatible',
+                      finish_reason = 'stop', model_name = 'ci-model',
+                      model_revision = 'ci-revision'
+                  WHERE run_id = %s
+                  """,
+                  (run3,),
+              )
+              connection.execute(
+                  "UPDATE cellgemma.analysis_runs SET result_fingerprint = repeat('d', 64) WHERE run_id = %s",
+                  (run3,),
+              )
+              connection.execute(
+                  "UPDATE cellgemma.analysis_runs SET model_revision = 'changed-revision' WHERE run_id = %s",
+                  (run3,),
+              )
+              invalidated_metadata_run = connection.execute(
+                  """
+                  SELECT result_fingerprint, is_complete, response_validation_status
+                  FROM cellgemma.analysis_runs WHERE run_id = %s
+                  """,
+                  (run3,),
+              ).fetchone()
+              assert invalidated_metadata_run == (None, False, "not_checked"), (
+                  f"Run metadata change did not invalidate run: {invalidated_metadata_run}"
+              )
+
+              # finish_reason=length can never be persisted as a completed response.
+              run4 = connection.execute(
+                  """
+                  INSERT INTO cellgemma.analysis_runs (
+                      condition_id, attempt_number, status, finish_reason,
+                      is_complete, response_validation_status
+                  )
+                  VALUES (%s, 4, 'completed', 'length', TRUE, 'valid')
+                  RETURNING run_id
+                  """,
+                  (condition_id,),
+              ).fetchone()[0]
+              incomplete = connection.execute(
+                  """
+                  SELECT is_complete, response_validation_status, result_fingerprint
+                  FROM cellgemma.analysis_runs WHERE run_id = %s
+                  """,
+                  (run4,),
+              ).fetchone()
+              assert incomplete == (False, "incomplete", None), (
+                  f"Token-limited attempt was not forced incomplete: {incomplete}"
+              )
 
               connection.rollback()
 
