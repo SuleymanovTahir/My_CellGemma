@@ -705,7 +705,7 @@ def page_history() -> None:
         """
         SELECT r.run_id, r.condition_id, r.attempt_number, r.attempt_kind,
                r.status, r.max_new_tokens, r.input_tokens, r.generated_tokens,
-               r.finish_reason, r.is_complete, r.response_validation_status,
+               r.finish_reason, r.attempt_reason, r.is_complete, r.response_validation_status,
                r.numeric_reconstruction_status, r.created_at, r.admin_note
         FROM cellgemma.analysis_runs r
         ORDER BY r.created_at DESC
@@ -1254,6 +1254,7 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                r.generated_tokens, r.max_new_tokens, r.finish_reason,
                r.source_fingerprint, r.source_scale, r.mean_global_dataset,
                r.decoder_name, r.decoder_revision, r.model_name, r.model_revision,
+               r.prompt_template_id, r.model_parameters,
                r.dataset_id, c.compound_name_snapshot, c.smiles_snapshot,
                c.concentration_value, c.concentration_unit,
                b.batch_id, b.batch_name, d.display_name AS dataset_name,
@@ -1278,6 +1279,7 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                   WHERE v.status = 'passed' AND v.validation_round IN (1, 2)
               ) = 4
               AND COUNT(DISTINCT v.validation_kind) = 2
+              AND COUNT(DISTINCT v.validation_kind || ':' || v.validator_version) = 4
           )
           {filter_sql}
         ORDER BY r.created_at
@@ -1310,7 +1312,7 @@ def build_doctor_docx(
     )
     document.add_paragraph(
         "В отчёт допускаются только полностью завершённые запуски с совместимым decoder "
-        "и четырьмя успешными записями повторной проверки: два независимых прохода проверки "
+        "и четырьмя успешными записями повторной проверки от разных validator_version: два прохода проверки "
         "парсинга и два прохода проверки численной реконструкции."
     )
 
@@ -1327,6 +1329,10 @@ def build_doctor_docx(
         if concentration is not None:
             document.add_paragraph(f"Концентрация: {concentration} {unit} (лабораторное условие)")
         document.add_paragraph(f"Образец: {item['dataset_name']}")
+        prompt_metadata = item.get("exact_prompt_inputs") or {}
+        document.add_paragraph(
+            f"Выбранный тип клеток: {prompt_metadata.get('selected_cell_type') or 'все типы / не ограничен'}"
+        )
         document.add_paragraph(f"Организм: {item.get('organism') or 'не указан'}")
         document.add_paragraph(f"Ткань / источник: {item.get('tissue') or 'не указан'}")
         document.add_paragraph(f"Описание метода лаборатории: {item.get('method_description') or 'не указано'}")
@@ -1358,11 +1364,11 @@ def build_doctor_docx(
             f"Суммарно по всем попыткам этого условия: input {total_input} токенов, "
             f"output {total_output} токенов, всего {total_input + total_output}."
         )
-        attempt_table = document.add_table(rows=1, cols=6)
+        attempt_table = document.add_table(rows=1, cols=8)
         attempt_table.style = "Light List Accent 1"
         for cell, heading in zip(
             attempt_table.rows[0].cells,
-            ["Попытка", "Тип", "Лимит output", "Потрачено input/output", "finish_reason", "Статус"],
+            ["Попытка", "Тип", "Лимит output", "Input / output", "finish_reason", "Статус", "Продолжает", "Причина"],
         ):
             cell.text = heading
         for attempt in attempts:
@@ -1374,14 +1380,16 @@ def build_doctor_docx(
                 f"{attempt.get('input_tokens') or 0} / {attempt.get('generated_tokens') or 0}",
                 str(attempt.get("finish_reason") or ""),
                 str(attempt.get("status") or ""),
+                "" if attempt.get("retry_of_run_id") is None else str(attempt["retry_of_run_id"]),
+                str(attempt.get("attempt_reason") or ""),
             ]
             for cell, value in zip(cells, values):
                 cell.text = value
 
         rows = results_by_run.get(run_id, [])
-        table = document.add_table(rows=1, cols=7)
+        table = document.add_table(rows=1, cols=8)
         table.style = "Light List Accent 1"
-        headers = ["Ген", "Знак", "Ранг", "Source", "Расчётное", "Разница с Source", "В списке"]
+        headers = ["Ген", "Знак", "Ранг", "Source", "Расчётное", "Разница с Source", "Шкала", "В списке"]
         for cell, heading in zip(table.rows[0].cells, headers):
             cell.text = heading
         for row in rows:
@@ -1393,6 +1401,7 @@ def build_doctor_docx(
                 "" if row.get("source_value") is None else str(row["source_value"]),
                 "" if row.get("predicted_expression") is None else str(row["predicted_expression"]),
                 "" if row.get("predicted_change_vs_source") is None else str(row["predicted_change_vs_source"]),
+                row.get("value_scale") or "",
                 "Да" if row["was_in_model_output"] else "Нет",
             ]
             for cell, value in zip(cells, values):
@@ -1447,6 +1456,10 @@ def page_compare_export() -> None:
             row["mean_global_dataset"],
             row["decoder_name"],
             row["decoder_revision"],
+            row["model_name"],
+            row["model_revision"],
+            row["prompt_template_id"],
+            json.dumps(row.get("model_parameters") or {}, sort_keys=True, ensure_ascii=False),
         )
         for row in selected_runs
     }
@@ -1490,6 +1503,17 @@ def page_compare_export() -> None:
     if included.empty:
         st.warning("В сохранённых векторах нет генов, включённых в список CellGemma.")
         return
+    if included["predicted_change_vs_source"].isna().any() or included["source_value"].isna().any():
+        st.error("Сравнение заблокировано: у одного или нескольких включённых генов отсутствует Source или численная разница.")
+        return
+    scales = set(included["value_scale"].dropna().astype(str))
+    if len(scales) != 1 or included["value_scale"].isna().any():
+        st.error("Сравнение заблокировано: численные значения имеют разные или неизвестные шкалы.")
+        return
+    source_counts = included.groupby("gene_symbol")["source_value"].nunique(dropna=False)
+    if (source_counts > 1).any():
+        st.error("Сравнение заблокировано: исходное Source-значение одного или нескольких генов различается между условиями.")
+        return
     pivot = included.pivot_table(
         index="gene_symbol",
         columns="condition",
@@ -1519,7 +1543,7 @@ def page_compare_export() -> None:
                    v.was_in_model_output, v.value_scale
             FROM cellgemma.decoder_gene_values v
             JOIN cellgemma.genes g USING (gene_id)
-            WHERE v.run_id = %s
+            WHERE v.run_id = %s AND v.was_in_model_output = TRUE
             ORDER BY v.vector_position
             """,
             (run_id,),
@@ -1531,7 +1555,7 @@ def page_compare_export() -> None:
         condition_id: query_all(
             """
             SELECT attempt_number, attempt_kind, status, max_new_tokens,
-                   input_tokens, generated_tokens, finish_reason, retry_of_run_id
+                   input_tokens, generated_tokens, finish_reason, retry_of_run_id, attempt_reason
             FROM cellgemma.analysis_runs
             WHERE condition_id = %s
             ORDER BY attempt_number
