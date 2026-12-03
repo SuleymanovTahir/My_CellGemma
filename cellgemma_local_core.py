@@ -69,7 +69,7 @@ def _read_10x_feature_types(path: Path) -> list[str]:
 
 
 def validate_10x_files(matrix_path: Path, features_path: Path, barcodes_path: Path) -> dict[str, Any]:
-    """Stream-check a 10x MatrixMarket file without loading the expression matrix into RAM."""
+    """Stream-check 10x files; use a disk-backed index to reject duplicate coordinates."""
     features = _read_identifier_file(features_path, features=True)
     barcodes = _read_identifier_file(barcodes_path, features=False)
     feature_types = _read_10x_feature_types(features_path)
@@ -115,7 +115,6 @@ def validate_10x_files(matrix_path: Path, features_path: Path, barcodes_path: Pa
             raise ValueError(
                 f"Размер матрицы по столбцам ({n_barcodes}) не совпадает с числом barcodes ({len(barcodes)})."
             )
-
         if declared_nnz > 50_000_000:
             raise ValueError(
                 "В matrix.mtx более 50 млн ненулевых записей. "
@@ -134,40 +133,44 @@ def validate_10x_files(matrix_path: Path, features_path: Path, barcodes_path: Pa
                     "PRIMARY KEY (row_index, column_index)) WITHOUT ROWID"
                 )
                 for line_number, line in enumerate(handle, start=1):
-            stripped = line.strip()
-            if not stripped or stripped.startswith("%"):
-                continue
-            fields = stripped.split()
-            expected_fields = 2 if numeric_type == "pattern" else 3
-            if len(fields) != expected_fields:
-                raise ValueError(f"Некорректная запись matrix.mtx около строки {line_number}.")
-            try:
-                row_index, column_index = int(fields[0]), int(fields[1])
-            except ValueError as exc:
-                raise ValueError(f"Некорректный индекс matrix.mtx около строки {line_number}.") from exc
+                    stripped = line.strip()
+                    if not stripped or stripped.startswith("%"):
+                        continue
+                    fields = stripped.split()
+                    expected_fields = 2 if numeric_type == "pattern" else 3
+                    if len(fields) != expected_fields:
+                        raise ValueError(f"Некорректная запись matrix.mtx около строки {line_number}.")
+                    try:
+                        row_index, column_index = int(fields[0]), int(fields[1])
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"Некорректный индекс matrix.mtx около строки {line_number}."
+                        ) from exc
 
-            if numeric_type == "pattern":
-                value = 1
-            elif numeric_type == "integer":
-                try:
-                    value = int(fields[2])
-                except ValueError as exc:
-                    raise ValueError(
-                        f"В integer-матрице matrix.mtx найдено нецелое значение около строки {line_number}."
-                    ) from exc
-            else:
-                try:
-                    value = float(fields[2])
-                except ValueError as exc:
-                    raise ValueError(
-                        f"Некорректное числовое значение matrix.mtx около строки {line_number}."
-                    ) from exc
+                    if numeric_type == "pattern":
+                        value = 1
+                    elif numeric_type == "integer":
+                        try:
+                            value = int(fields[2])
+                        except ValueError as exc:
+                            raise ValueError(
+                                f"В integer-матрице matrix.mtx найдено нецелое значение около строки {line_number}."
+                            ) from exc
+                    else:
+                        try:
+                            value = float(fields[2])
+                        except ValueError as exc:
+                            raise ValueError(
+                                f"Некорректное числовое значение matrix.mtx около строки {line_number}."
+                            ) from exc
 
                     if not (1 <= row_index <= n_features and 1 <= column_index <= n_barcodes):
                         raise ValueError(f"Индекс за пределами матрицы около строки {line_number}.")
                     if numeric_type == "real":
                         if not math.isfinite(value) or value < 0:
-                            raise ValueError(f"Найдено отрицательное или нечисловое значение около строки {line_number}.")
+                            raise ValueError(
+                                f"Найдено отрицательное или нечисловое значение около строки {line_number}."
+                            )
                     elif value < 0:
                         raise ValueError(f"Найдено отрицательное значение около строки {line_number}.")
 
@@ -199,6 +202,7 @@ def validate_10x_files(matrix_path: Path, features_path: Path, barcodes_path: Pa
         "barcodes_unique": True,
         "feature_types": feature_types,
         "matrix_stream_check": "passed",
+        "duplicate_coordinate_check": "passed",
     }
 
 
