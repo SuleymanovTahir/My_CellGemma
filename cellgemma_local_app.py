@@ -593,44 +593,33 @@ def page_upload() -> None:
             st.info("Для 10x требуются все три компонента матрицы и таблица с barcode и типом каждой клетки.")
 
     st.divider()
-    st.subheader("Описание лабораторного исследования")
-    organism = st.text_input("Организм", value="Homo sapiens")
-    tissue = st.text_input("Ткань / источник клеток")
-    matrix_scale = st.selectbox(
-        "Что содержат значения в матрице?",
-        options=[
-            "unknown",
-            "raw_umi_counts",
-            "normalized_expression",
-            "log_normalized_expression",
-            "other",
-        ],
-        format_func=lambda value: {
-            "unknown": "Неизвестно / лаборатория не уточнила",
-            "raw_umi_counts": "Raw UMI / counts",
-            "normalized_expression": "Нормализованная экспрессия",
-            "log_normalized_expression": "Log-нормализованная экспрессия",
-            "other": "Другое (поясню ниже)",
-        }[value],
-    )
-    method_description = st.text_area(
-        "Метод лаборатории (обязательно)",
-        placeholder="Например: платформа, протокол получения scRNA-seq, подготовка библиотеки...",
-        height=100,
-    )
-    processing_description = st.text_area(
-        "Способ обработки данных (обязательно)",
-        placeholder="QC, фильтрация, нормализация, batch correction, версия pipeline...",
-        height=120,
-    )
-    control_available = st.checkbox("Лаборатория предоставила контрольный образец")
-    control_description = st.text_area(
-        "Описание контрольного образца",
-        placeholder="Какой контроль, какие клетки, условия, репликаты и где находится файл...",
-        disabled=not control_available,
-    )
-    if not control_available:
-        st.caption("Будет явно сохранено: контрольный образец не предоставлен.")
+    st.subheader("Дополнительные сведения")
+    st.caption("Для простой загрузки эти поля заполнять не нужно. Добавляй их только если сведения уже есть в лабораторном отчёте.")
+    organism = "Homo sapiens"
+    tissue = ""
+    matrix_scale = "unknown"
+    method_description = ""
+    processing_description = ""
+    control_available = False
+    control_description = ""
+    with st.expander("Необязательно: сведения о лаборатории и контрольных образцах", expanded=False):
+        organism = st.text_input("Организм", value="Homo sapiens")
+        tissue = st.text_input("Ткань / источник клеток")
+        matrix_scale = st.selectbox(
+            "Тип значений матрицы (если известен)",
+            options=["unknown", "raw_umi_counts", "normalized_expression", "log_normalized_expression", "other"],
+            format_func=lambda value: {
+                "unknown": "Не знаю — программа проверит, что возможно",
+                "raw_umi_counts": "Raw UMI / counts",
+                "normalized_expression": "Нормализованная экспрессия",
+                "log_normalized_expression": "Log-нормализованная экспрессия",
+                "other": "Другое",
+            }[value],
+        )
+        method_description = st.text_area("Метод лаборатории", placeholder="Необязательно: платформа или протокол...", height=65)
+        processing_description = st.text_area("Обработка данных", placeholder="Необязательно: QC, фильтрация, нормализация...", height=65)
+        control_available = st.checkbox("Есть отдельный контрольный образец")
+        control_description = st.text_area("Описание контроля", placeholder="Название/ID файла или краткое описание...", disabled=not control_available, height=65)
 
     if st.button("Проверить файлы и сохранить образец", type="primary", use_container_width=True):
         uploaded_files = (
@@ -656,12 +645,6 @@ def page_upload() -> None:
             return
         if not display_name.strip():
             st.error("Укажи название образца.")
-            return
-        if not method_description.strip() or not processing_description.strip():
-            st.error("Заполни метод лаборатории и способ обработки данных.")
-            return
-        if control_available and not control_description.strip():
-            st.error("Опиши контрольный образец или сними флажок, если его нет.")
             return
 
         progress = st.progress(0, text="Подготовка проверки")
@@ -702,10 +685,9 @@ def page_upload() -> None:
                     progress.progress(70, text="Проверка согласованности barcode")
                 if matrix_scale == "unknown":
                     warnings.append("Тип матрицы/нормализация не подтверждены лабораторией.")
-                if not control_available:
-                    warnings.append("Контрольный образец не предоставлен.")
-                metadata["laboratory_method_provided"] = True
-                metadata["processing_description_provided"] = True
+                metadata["control_sample_status"] = "provided" if control_available else "not_provided"
+                metadata["laboratory_method_provided"] = bool(method_description.strip())
+                metadata["processing_description_provided"] = bool(processing_description.strip())
                 progress.progress(85, text="Запись метаданных и контрольных сумм в локальную базу")
                 dataset_id = save_uploads(
                     display_name, "h5ad" if source_mode == "Один файл H5AD" else "10x",
