@@ -60,6 +60,7 @@ jobs:
           python -m py_compile \
             cellgemma_local_app.py \
             cellgemma_local_core.py \
+            cellgemma_decoder_compatibility.py \
             "запустить_админку.py" \
             "скрипты/создать_структуру_баз.py"
       - name: Test safe file intake checks
