@@ -88,6 +88,29 @@ def execute(sql: str, params: tuple = ()) -> None:
         conn.execute(sql, params)
 
 
+def audit_change(
+    conn: psycopg.Connection,
+    entity_type: str,
+    entity_id: int,
+    action: str,
+    old_values: dict | None = None,
+    new_values: dict | None = None,
+) -> None:
+    """Write an audit record in the same transaction as the administrative change."""
+    conn.execute(
+        """
+        INSERT INTO cellgemma.admin_audit_log
+            (entity_type, entity_id, action, old_values, new_values)
+        VALUES (%s, %s, %s, %s, %s)
+        """,
+        (
+            entity_type, entity_id, action,
+            Jsonb(old_values) if old_values is not None else None,
+            Jsonb(new_values) if new_values is not None else None,
+        ),
+    )
+
+
 def require_local_only() -> None:
     address = st.get_option("server.address")
     if address not in {"127.0.0.1", "localhost", "::1"}:
@@ -233,6 +256,16 @@ def save_uploads(
                         validation_status,
                     ),
                 ).fetchone()["dataset_id"]
+
+                audit_change(
+                    conn, "dataset", int(dataset_id), "create",
+                    new_values={
+                        "display_name": display_name.strip(),
+                        "source_type": source_type,
+                        "file_sha256": manifest_hash,
+                        "matrix_scale": matrix_scale,
+                    },
+                )
 
                 for asset in saved_assets:
                     conn.execute(
@@ -772,15 +805,32 @@ def page_history() -> None:
                 control_text = st.text_area("Контрольный образец", value=current.get("control_sample_description") or "")
                 save = st.form_submit_button("Сохранить изменения")
             if save:
-                execute(
-                    """
-                    UPDATE cellgemma.datasets
-                    SET display_name = %s, notes = %s, method_description = %s,
-                        processing_description = %s, control_sample_description = %s
-                    WHERE dataset_id = %s
-                    """,
-                    (name.strip(), notes, method, processing, control_text, selected_id),
-                )
+                with local_db_connection() as conn:
+                    with conn.transaction():
+                        conn.execute(
+                            """
+                            UPDATE cellgemma.datasets
+                            SET display_name = %s, notes = %s, method_description = %s,
+                                processing_description = %s, control_sample_description = %s
+                            WHERE dataset_id = %s
+                            """,
+                            (name.strip(), notes, method, processing, control_text, selected_id),
+                        )
+                        audit_change(
+                            conn, "dataset", int(selected_id), "update",
+                            old_values={
+                                "display_name": current["display_name"],
+                                "method_description": current.get("method_description"),
+                                "processing_description": current.get("processing_description"),
+                                "control_sample_description": current.get("control_sample_description"),
+                            },
+                            new_values={
+                                "display_name": name.strip(),
+                                "method_description": method,
+                                "processing_description": processing,
+                                "control_sample_description": control_text,
+                            },
+                        )
                 st.success("Карточка образца обновлена.")
                 st.rerun()
             st.markdown("**Удаление образца**")
@@ -922,10 +972,17 @@ def page_history() -> None:
                 batch_notes_edit = st.text_area("Комментарий пакета", value=batch_row["notes"] or "")
                 save_batch = st.form_submit_button("Сохранить пакет")
             if save_batch:
-                execute(
-                    "UPDATE cellgemma.analysis_batches SET batch_name = %s, notes = %s WHERE batch_id = %s",
-                    (batch_name_edit, batch_notes_edit, bid),
-                )
+                with local_db_connection() as conn:
+                    with conn.transaction():
+                        conn.execute(
+                            "UPDATE cellgemma.analysis_batches SET batch_name = %s, notes = %s WHERE batch_id = %s",
+                            (batch_name_edit, batch_notes_edit, bid),
+                        )
+                        audit_change(
+                            conn, "batch", int(bid), "update",
+                            old_values={"batch_name": batch_row["batch_name"], "notes": batch_row["notes"]},
+                            new_values={"batch_name": batch_name_edit, "notes": batch_notes_edit},
+                        )
                 st.success("Пакет обновлён.")
                 st.rerun()
 
