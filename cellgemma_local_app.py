@@ -26,19 +26,22 @@ from cellgemma_local_core import (
     sha256_file,
     validate_10x_files,
     validate_cell_annotations,
+    canonical_result_fingerprint,
+    validations_are_current,
 )
 
 ROOT = Path(__file__).resolve().parent
 ENV_FILE = ROOT / ".env"
 DATA_DIR = ROOT / "Мои_данные" / "2_Данные_о_клетках_scRNA-seq" / "web_uploads"
-REQUIRED_SCHEMA_VERSION = 4
+REQUIRED_SCHEMA_VERSION = 5
 MAX_SAMPLE_UPLOAD_BYTES = 512 * 1024 * 1024
+MAX_SINGLE_UPLOAD_BYTES = 128 * 1024 * 1024
 
 
 def local_db_connection() -> psycopg.Connection:
     """Connect only to loopback PostgreSQL. This UI never connects to Supabase."""
     load_dotenv(ENV_FILE, override=False)
-    database_url = os.getenv("LOCAL_DATABASE_URL")
+    database_url = os.getenv("LOCAL_DATABASE_URL") or os.getenv("DATABASE_URL")
     if database_url:
         parsed = urlparse(database_url)
         if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
@@ -60,7 +63,7 @@ def local_db_connection() -> psycopg.Connection:
         "host": host,
         "port": int(os.getenv("LOCAL_PGPORT", "5432")),
         "dbname": os.getenv("LOCAL_PGDATABASE", "cellgemma"),
-        "user": os.getenv("LOCAL_PGUSER", "cellgemma_app"),
+        "user": os.getenv("LOCAL_PGUSER") or os.getenv("PGUSER", "cellgemma_app"),
         "connect_timeout": 8,
         "row_factory": dict_row,
         "application_name": "My_CellGemma local admin",
@@ -112,7 +115,7 @@ def show_db_setup_hint(error: str | None = None, version: int = 0) -> None:
         st.code(error)
     st.markdown(
         "Сначала обнови проект, установи зависимости и примени миграции. "
-        "Админка ожидает версию схемы **4**."
+        "Админка ожидает версию схемы **5**."
     )
     st.code(
         "cd ~/cellgemma-m4\n"
@@ -427,7 +430,7 @@ def page_upload() -> None:
                     temp_file.write(h5ad_file.getvalue())
                     temp_file.flush()
                     try:
-                        h5ad_preview = inspect_h5ad(Path(temp_file.name), None, scan_matrix=False)
+                        h5ad_preview = inspect_h5ad(Path(temp_file.name), None, matrix_source="X", scan_matrix=False)
                     except Exception as exc:
                         st.error(f"H5AD не прошёл предварительную проверку: {exc}")
             if h5ad_preview:
@@ -442,15 +445,26 @@ def page_upload() -> None:
                             "cell_type", "celltype", "cell_type_label", "cell_ontology_class",
                             "predicted.celltype", "subclass_label"
                         }),
-                        columns[0],
+                        None,
                     )
-                    cell_type_column = st.selectbox(
+                    options = ["— выбери колонку явно —", *columns]
+                    selected = st.selectbox(
                         "Колонка, где указаны типы клеток",
-                        columns,
-                        index=columns.index(preferred),
+                        options,
+                        index=options.index(preferred) if preferred else 0,
                     )
+                    cell_type_column = None if selected.startswith("—") else selected
                 else:
                     st.error("В H5AD нет таблицы obs с описанием клеток. Прогноз блокируется.")
+                matrix_options = ["X"]
+                if h5ad_preview["raw_section_present"]:
+                    matrix_options.append("raw.X")
+                matrix_options.extend(f"layers:{name}" for name in h5ad_preview["matrix_layers"])
+                matrix_source = st.selectbox(
+                    "Какую матрицу анализировать",
+                    matrix_options,
+                    help="Выбирай источник, который подтвердила лаборатория. Это не определяет шкалу автоматически.",
+                )
                 with st.expander("Технические поля H5AD"):
                     st.write("Колонки клеток:", columns)
                     st.write("Колонки генов:", h5ad_preview["gene_metadata_columns"])
@@ -548,6 +562,10 @@ def page_upload() -> None:
             )
             else []
         )
+        oversized = [upload.name for upload in uploaded_files if int(upload.size) > MAX_SINGLE_UPLOAD_BYTES]
+        if oversized:
+            st.error("Каждый файл должен быть не больше 128 МБ: " + ", ".join(oversized))
+            return
         total_upload_bytes = sum(int(upload.size) for upload in uploaded_files)
         if total_upload_bytes > MAX_SAMPLE_UPLOAD_BYTES:
             st.error(
@@ -578,7 +596,8 @@ def page_upload() -> None:
                         temp_file.write(h5ad_file.getvalue())
                         temp_file.flush()
                         progress.progress(35, text="Проверка структуры, матрицы и аннотаций H5AD")
-                        metadata = inspect_h5ad(Path(temp_file.name), cell_type_column)
+                        metadata = inspect_h5ad(Path(temp_file.name), cell_type_column, matrix_source=matrix_source)
+                    metadata["selected_matrix_source"] = matrix_source
                     cell_types = metadata["cell_types"]
                     metadata["input_type"] = "h5ad"
                     assets = [("h5ad", safe_original_name(h5ad_file.name), h5ad_file.getvalue())]
