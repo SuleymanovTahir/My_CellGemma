@@ -33,6 +33,7 @@ from cellgemma_local_core import (
 ROOT = Path(__file__).resolve().parent
 ENV_FILE = ROOT / ".env"
 DATA_DIR = ROOT / "Мои_данные" / "2_Данные_о_клетках_scRNA-seq" / "web_uploads"
+ARTIFACT_DIR = ROOT / "Мои_данные" / "3_Отчёты_программы"
 REQUIRED_SCHEMA_VERSION = 6
 MAX_SAMPLE_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_SINGLE_UPLOAD_BYTES = 128 * 1024 * 1024
@@ -163,6 +164,17 @@ def display_schema_warning() -> bool:
 def safe_storage_path(path_text: str) -> Path | None:
     candidate = Path(path_text).expanduser().resolve()
     root = DATA_DIR.resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    return candidate
+
+
+def safe_artifact_path(path_text: str) -> Path | None:
+    """Allow deleting only generated artifacts inside the dedicated reports folder."""
+    candidate = Path(path_text).expanduser().resolve()
+    root = ARTIFACT_DIR.resolve()
     try:
         candidate.relative_to(root)
     except ValueError:
@@ -720,7 +732,7 @@ def page_upload() -> None:
 
 def delete_dataset(dataset_id: int) -> tuple[bool, str]:
     row = query_one(
-        "SELECT local_file_path FROM cellgemma.datasets WHERE dataset_id = %s",
+        "SELECT * FROM cellgemma.datasets WHERE dataset_id = %s",
         (dataset_id,),
     )
     if not row:
@@ -737,9 +749,17 @@ def delete_dataset(dataset_id: int) -> tuple[bool, str]:
     )
     with local_db_connection() as conn:
         with conn.transaction():
+            audit_change(
+                conn, "dataset", int(dataset_id), "delete",
+                old_values={
+                    "display_name": row.get("display_name"),
+                    "source_type": row.get("source_type"),
+                    "file_sha256": row.get("file_sha256"),
+                },
+            )
             conn.execute("DELETE FROM cellgemma.datasets WHERE dataset_id = %s", (dataset_id,))
     candidate = safe_storage_path(row["local_file_path"]) if row.get("local_file_path") else None
-    if candidate:
+    if candidate and candidate.parent.exists():
         shutil.rmtree(candidate.parent, ignore_errors=True)
     else:
         for item in paths:
@@ -750,14 +770,39 @@ def delete_dataset(dataset_id: int) -> tuple[bool, str]:
 
 
 def delete_run(run_id: int) -> tuple[bool, str]:
+    row = query_one(
+        "SELECT run_id, condition_id, attempt_number, attempt_kind, status "
+        "FROM cellgemma.analysis_runs WHERE run_id = %s",
+        (run_id,),
+    )
+    if not row:
+        return False, "Попытка не найдена."
     child_runs = query_one(
         "SELECT COUNT(*) AS n FROM cellgemma.analysis_runs WHERE retry_of_run_id = %s",
         (run_id,),
     )["n"]
     if child_runs:
         return False, "Нельзя удалить попытку: на неё ссылаются последующие попытки. Удалите цепочку целиком после экспорта."
+    artifact_rows = query_all(
+        "SELECT local_file_path FROM cellgemma.analysis_artifacts WHERE run_id = %s",
+        (run_id,),
+    )
+    artifact_paths = [
+        safe_artifact_path(item["local_file_path"])
+        for item in artifact_rows
+        if item.get("local_file_path")
+    ]
     with local_db_connection() as conn:
         with conn.transaction():
+            audit_change(
+                conn, "analysis_run", int(run_id), "delete",
+                old_values={
+                    "condition_id": row["condition_id"],
+                    "attempt_number": row["attempt_number"],
+                    "attempt_kind": row["attempt_kind"],
+                    "status": row["status"],
+                },
+            )
             for table in (
                 "analysis_run_validations",
                 "analysis_events",
@@ -769,7 +814,18 @@ def delete_run(run_id: int) -> tuple[bool, str]:
             ):
                 conn.execute(f"DELETE FROM cellgemma.{table} WHERE run_id = %s", (run_id,))
             conn.execute("DELETE FROM cellgemma.analysis_runs WHERE run_id = %s", (run_id,))
-    return True, "Попытка и связанные вычисленные записи удалены."
+
+    for candidate in artifact_paths:
+        if candidate and candidate.is_file():
+            candidate.unlink(missing_ok=True)
+            parent = candidate.parent
+            if parent != ARTIFACT_DIR.resolve() and ARTIFACT_DIR.resolve() in parent.parents:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    pass
+    return True, "Попытка, её записи и локальные файлы артефактов удалены."
+
 
 
 def page_history() -> None:
