@@ -84,6 +84,41 @@ class TenXValidationTests(unittest.TestCase):
                 validate_10x_files(matrix, features, barcodes)
 
 
+    def test_rejects_duplicate_matrix_coordinates(self):
+        with tempfile.TemporaryDirectory() as temp:
+            matrix, features, barcodes = self.write_fixture(Path(temp))
+            matrix.write_text(
+                "%%MatrixMarket matrix coordinate integer general\n"
+                "3 2 2\n1 1 1\n1 1 2\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "повторяется координата"):
+                validate_10x_files(matrix, features, barcodes)
+
+    def test_rejects_fractional_real_values_when_raw_counts_are_declared(self):
+        with tempfile.TemporaryDirectory() as temp:
+            matrix, features, barcodes = self.write_fixture(Path(temp))
+            matrix.write_text(
+                "%%MatrixMarket matrix coordinate real general\n"
+                "3 2 1\n1 1 1.5\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "дробные значения"):
+                validate_10x_files(
+                    matrix, features, barcodes, matrix_scale="raw_umi_counts"
+                )
+
+    def test_rejects_same_column_for_barcode_and_cell_type(self):
+        with self.assertRaisesRegex(ValueError, "должны отличаться"):
+            from cellgemma_local_core import validate_cell_annotations
+            validate_cell_annotations(
+                b"barcode\nCELL_A\n",
+                "annotations.csv",
+                "barcode",
+                "barcode",
+                ["CELL_A"],
+            )
+
     def test_rejects_fractional_value_in_integer_matrix(self):
         with tempfile.TemporaryDirectory() as temp:
             matrix, features, barcodes = self.write_fixture(Path(temp))
