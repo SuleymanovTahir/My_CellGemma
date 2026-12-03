@@ -26,19 +26,22 @@ from cellgemma_local_core import (
     sha256_file,
     validate_10x_files,
     validate_cell_annotations,
+    canonical_result_fingerprint,
+    validations_are_current,
 )
 
 ROOT = Path(__file__).resolve().parent
 ENV_FILE = ROOT / ".env"
 DATA_DIR = ROOT / "Мои_данные" / "2_Данные_о_клетках_scRNA-seq" / "web_uploads"
-REQUIRED_SCHEMA_VERSION = 4
+REQUIRED_SCHEMA_VERSION = 5
 MAX_SAMPLE_UPLOAD_BYTES = 512 * 1024 * 1024
+MAX_SINGLE_UPLOAD_BYTES = 128 * 1024 * 1024
 
 
 def local_db_connection() -> psycopg.Connection:
     """Connect only to loopback PostgreSQL. This UI never connects to Supabase."""
     load_dotenv(ENV_FILE, override=False)
-    database_url = os.getenv("LOCAL_DATABASE_URL")
+    database_url = os.getenv("LOCAL_DATABASE_URL") or os.getenv("DATABASE_URL")
     if database_url:
         parsed = urlparse(database_url)
         if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
@@ -60,7 +63,7 @@ def local_db_connection() -> psycopg.Connection:
         "host": host,
         "port": int(os.getenv("LOCAL_PGPORT", "5432")),
         "dbname": os.getenv("LOCAL_PGDATABASE", "cellgemma"),
-        "user": os.getenv("LOCAL_PGUSER", "cellgemma_app"),
+        "user": os.getenv("LOCAL_PGUSER") or os.getenv("PGUSER", "cellgemma_app"),
         "connect_timeout": 8,
         "row_factory": dict_row,
         "application_name": "My_CellGemma local admin",
@@ -83,6 +86,29 @@ def query_one(sql: str, params: tuple = ()) -> dict | None:
 def execute(sql: str, params: tuple = ()) -> None:
     with local_db_connection() as conn:
         conn.execute(sql, params)
+
+
+def audit_change(
+    conn: psycopg.Connection,
+    entity_type: str,
+    entity_id: int,
+    action: str,
+    old_values: dict | None = None,
+    new_values: dict | None = None,
+) -> None:
+    """Write an audit record in the same transaction as the administrative change."""
+    conn.execute(
+        """
+        INSERT INTO cellgemma.admin_audit_log
+            (entity_type, entity_id, action, old_values, new_values)
+        VALUES (%s, %s, %s, %s, %s)
+        """,
+        (
+            entity_type, entity_id, action,
+            Jsonb(old_values) if old_values is not None else None,
+            Jsonb(new_values) if new_values is not None else None,
+        ),
+    )
 
 
 def require_local_only() -> None:
@@ -112,7 +138,7 @@ def show_db_setup_hint(error: str | None = None, version: int = 0) -> None:
         st.code(error)
     st.markdown(
         "Сначала обнови проект, установи зависимости и примени миграции. "
-        "Админка ожидает версию схемы **4**."
+        "Админка ожидает версию схемы **5**."
     )
     st.code(
         "cd ~/cellgemma-m4\n"
@@ -230,6 +256,16 @@ def save_uploads(
                         validation_status,
                     ),
                 ).fetchone()["dataset_id"]
+
+                audit_change(
+                    conn, "dataset", int(dataset_id), "create",
+                    new_values={
+                        "display_name": display_name.strip(),
+                        "source_type": source_type,
+                        "file_sha256": manifest_hash,
+                        "matrix_scale": matrix_scale,
+                    },
+                )
 
                 for asset in saved_assets:
                     conn.execute(
@@ -387,16 +423,16 @@ def page_overview() -> None:
     st.subheader("Последние события")
     rows = query_all(
         """
-        SELECT event_id, event_type, message, occurred_at
-        FROM cellgemma.analysis_events
+        SELECT audit_id, entity_type, entity_id, action, old_values, new_values, occurred_at
+        FROM cellgemma.admin_audit_log
         ORDER BY occurred_at DESC
-        LIMIT 10
+        LIMIT 20
         """
     )
     if rows:
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
     else:
-        st.caption("Событий пока нет.")
+        st.caption("Записей аудита пока нет. Старые события модели хранятся отдельно в analysis_events.")
 
 
 def page_upload() -> None:
@@ -427,7 +463,7 @@ def page_upload() -> None:
                     temp_file.write(h5ad_file.getvalue())
                     temp_file.flush()
                     try:
-                        h5ad_preview = inspect_h5ad(Path(temp_file.name), None, scan_matrix=False)
+                        h5ad_preview = inspect_h5ad(Path(temp_file.name), None, matrix_source="X", scan_matrix=False)
                     except Exception as exc:
                         st.error(f"H5AD не прошёл предварительную проверку: {exc}")
             if h5ad_preview:
@@ -442,15 +478,26 @@ def page_upload() -> None:
                             "cell_type", "celltype", "cell_type_label", "cell_ontology_class",
                             "predicted.celltype", "subclass_label"
                         }),
-                        columns[0],
+                        None,
                     )
-                    cell_type_column = st.selectbox(
+                    options = ["— выбери колонку явно —", *columns]
+                    selected = st.selectbox(
                         "Колонка, где указаны типы клеток",
-                        columns,
-                        index=columns.index(preferred),
+                        options,
+                        index=options.index(preferred) if preferred else 0,
                     )
+                    cell_type_column = None if selected.startswith("—") else selected
                 else:
                     st.error("В H5AD нет таблицы obs с описанием клеток. Прогноз блокируется.")
+                matrix_options = ["X"]
+                if h5ad_preview["raw_section_present"]:
+                    matrix_options.append("raw.X")
+                matrix_options.extend(f"layers:{name}" for name in h5ad_preview["matrix_layers"])
+                matrix_source = st.selectbox(
+                    "Какую матрицу анализировать",
+                    matrix_options,
+                    help="Выбирай источник, который подтвердила лаборатория. Это не определяет шкалу автоматически.",
+                )
                 with st.expander("Технические поля H5AD"):
                     st.write("Колонки клеток:", columns)
                     st.write("Колонки генов:", h5ad_preview["gene_metadata_columns"])
@@ -548,6 +595,10 @@ def page_upload() -> None:
             )
             else []
         )
+        oversized = [upload.name for upload in uploaded_files if int(upload.size) > MAX_SINGLE_UPLOAD_BYTES]
+        if oversized:
+            st.error("Каждый файл должен быть не больше 128 МБ: " + ", ".join(oversized))
+            return
         total_upload_bytes = sum(int(upload.size) for upload in uploaded_files)
         if total_upload_bytes > MAX_SAMPLE_UPLOAD_BYTES:
             st.error(
@@ -578,7 +629,8 @@ def page_upload() -> None:
                         temp_file.write(h5ad_file.getvalue())
                         temp_file.flush()
                         progress.progress(35, text="Проверка структуры, матрицы и аннотаций H5AD")
-                        metadata = inspect_h5ad(Path(temp_file.name), cell_type_column)
+                        metadata = inspect_h5ad(Path(temp_file.name), cell_type_column, matrix_source=matrix_source)
+                    metadata["selected_matrix_source"] = matrix_source
                     cell_types = metadata["cell_types"]
                     metadata["input_type"] = "h5ad"
                     assets = [("h5ad", safe_original_name(h5ad_file.name), h5ad_file.getvalue())]
@@ -753,15 +805,32 @@ def page_history() -> None:
                 control_text = st.text_area("Контрольный образец", value=current.get("control_sample_description") or "")
                 save = st.form_submit_button("Сохранить изменения")
             if save:
-                execute(
-                    """
-                    UPDATE cellgemma.datasets
-                    SET display_name = %s, notes = %s, method_description = %s,
-                        processing_description = %s, control_sample_description = %s
-                    WHERE dataset_id = %s
-                    """,
-                    (name.strip(), notes, method, processing, control_text, selected_id),
-                )
+                with local_db_connection() as conn:
+                    with conn.transaction():
+                        conn.execute(
+                            """
+                            UPDATE cellgemma.datasets
+                            SET display_name = %s, notes = %s, method_description = %s,
+                                processing_description = %s, control_sample_description = %s
+                            WHERE dataset_id = %s
+                            """,
+                            (name.strip(), notes, method, processing, control_text, selected_id),
+                        )
+                        audit_change(
+                            conn, "dataset", int(selected_id), "update",
+                            old_values={
+                                "display_name": current["display_name"],
+                                "method_description": current.get("method_description"),
+                                "processing_description": current.get("processing_description"),
+                                "control_sample_description": current.get("control_sample_description"),
+                            },
+                            new_values={
+                                "display_name": name.strip(),
+                                "method_description": method,
+                                "processing_description": processing,
+                                "control_sample_description": control_text,
+                            },
+                        )
                 st.success("Карточка образца обновлена.")
                 st.rerun()
             st.markdown("**Удаление образца**")
@@ -903,10 +972,17 @@ def page_history() -> None:
                 batch_notes_edit = st.text_area("Комментарий пакета", value=batch_row["notes"] or "")
                 save_batch = st.form_submit_button("Сохранить пакет")
             if save_batch:
-                execute(
-                    "UPDATE cellgemma.analysis_batches SET batch_name = %s, notes = %s WHERE batch_id = %s",
-                    (batch_name_edit, batch_notes_edit, bid),
-                )
+                with local_db_connection() as conn:
+                    with conn.transaction():
+                        conn.execute(
+                            "UPDATE cellgemma.analysis_batches SET batch_name = %s, notes = %s WHERE batch_id = %s",
+                            (batch_name_edit, batch_notes_edit, bid),
+                        )
+                        audit_change(
+                            conn, "batch", int(bid), "update",
+                            old_values={"batch_name": batch_row["batch_name"], "notes": batch_row["notes"]},
+                            new_values={"batch_name": batch_name_edit, "notes": batch_notes_edit},
+                        )
                 st.success("Пакет обновлён.")
                 st.rerun()
 
@@ -1272,8 +1348,8 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                r.generated_tokens, r.max_new_tokens, r.finish_reason,
                r.source_fingerprint, r.source_scale, r.mean_global_dataset,
                r.decoder_name, r.decoder_revision, r.model_name, r.model_revision,
-               r.prompt_template_id, r.model_parameters,
-               r.dataset_id, c.compound_name_snapshot, c.smiles_snapshot,
+               r.prompt_template_id, r.model_parameters, r.result_fingerprint,
+               d.dataset_id, c.compound_name_snapshot, c.smiles_snapshot,
                c.concentration_value, c.concentration_unit,
                b.batch_id, b.batch_name, d.display_name AS dataset_name,
                d.organism, d.tissue, d.method_description, d.processing_description,
@@ -1288,6 +1364,7 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
           AND r.response_validation_status = 'valid'
           AND r.numeric_reconstruction_status = 'available'
           AND r.decoder_compatibility_status = 'compatible'
+          AND r.result_fingerprint IS NOT NULL
           AND EXISTS (
               SELECT 1
               FROM cellgemma.analysis_run_validations v
@@ -1298,6 +1375,15 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
               ) = 4
               AND COUNT(DISTINCT v.validation_kind) = 2
               AND COUNT(DISTINCT v.validation_kind || ':' || v.validator_version) = 4
+              AND COUNT(DISTINCT v.checks->>'result_sha256') = 1
+              AND COUNT(*) FILTER (
+                  WHERE v.checks->>'result_sha256' = r.result_fingerprint
+              ) = 4
+              AND COUNT(*) FILTER (
+                  WHERE v.checks->>'independent' = 'true'
+                    AND (v.discrepancies = '[]'::jsonb)
+                    AND length(COALESCE(v.checks->>'validator_sha256', '')) = 64
+              ) = 4
           )
           {filter_sql}
         ORDER BY r.created_at

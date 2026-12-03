@@ -80,7 +80,7 @@ jobs:
                       "SELECT version FROM cellgemma.schema_migrations"
                   ).fetchall()
               }
-              assert versions == {1, 2, 3, 4}, f"Unexpected migration versions: {versions}"
+              assert versions == {1, 2, 3, 4, 5}, f"Unexpected migration versions: {versions}"
 
               columns = {
                   row[0]
@@ -148,6 +148,7 @@ jobs:
                   "dataset_cell_types",
                   "dataset_qc_checks",
                   "analysis_run_validations",
+                  "admin_audit_log",
               }
               actual_new_tables = {
                   row[0]
@@ -268,6 +269,61 @@ jobs:
                   """,
                   (run_id, gene_ids[0], run_id, gene_ids[1]),
               )
+
+              # A persisted result mutation must invalidate the old approval and fingerprint.
+              connection.execute(
+                  """
+                  UPDATE cellgemma.analysis_runs
+                  SET result_fingerprint = repeat('a', 64),
+                      response_validation_status = 'valid',
+                      numeric_reconstruction_status = 'available',
+                      is_complete = TRUE
+                  WHERE run_id = %s
+                  """,
+                  (run_id,),
+              )
+              connection.execute(
+                  """
+                  UPDATE cellgemma.analysis_run_validations
+                  SET checks = jsonb_build_object(
+                      'independent', TRUE,
+                      'result_sha256', repeat('a', 64),
+                      'validator_sha256', repeat('b', 64)
+                  )
+                  WHERE run_id = %s
+                  """,
+                  (run_id,),
+              )
+              connection.execute(
+                  """
+                  INSERT INTO cellgemma.gene_results
+                      (run_id, gene_id, model_rank, model_sign)
+                  VALUES (%s, %s, 2, '+')
+                  """,
+                  (run_id, gene_ids[2]),
+              )
+              invalidated = connection.execute(
+                  """
+                  SELECT result_fingerprint, response_validation_status,
+                         numeric_reconstruction_status, is_complete
+                  FROM cellgemma.analysis_runs
+                  WHERE run_id = %s
+                  """,
+                  (run_id,),
+              ).fetchone()
+              assert invalidated == (None, "not_checked", "not_run", False), (
+                  f"Result mutation did not invalidate run: {invalidated}"
+              )
+              failed_validations = connection.execute(
+                  """
+                  SELECT COUNT(*) FROM cellgemma.analysis_run_validations
+                  WHERE run_id = %s AND status = 'failed'
+                    AND discrepancies @> '[{"reason":"result_rows_changed_after_validation"}]'::jsonb
+                  """,
+                  (run_id,),
+              ).fetchone()[0]
+              assert failed_validations == 4, f"Expected four invalidated validations, got {failed_validations}"
+
 
               # Reusing rank 1 within the same direction must still be rejected.
               try:

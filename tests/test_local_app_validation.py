@@ -5,7 +5,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from cellgemma_local_core import safe_original_name, validate_10x_files
+from cellgemma_local_core import (
+    safe_original_name,
+    validate_10x_files,
+    validations_are_current,
+    canonical_result_fingerprint,
+)
 
 
 class TenXValidationTests(unittest.TestCase):
@@ -77,6 +82,53 @@ class TenXValidationTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "не только Gene Expression"):
                 validate_10x_files(matrix, features, barcodes)
+
+
+    def test_rejects_fractional_value_in_integer_matrix(self):
+        with tempfile.TemporaryDirectory() as temp:
+            matrix, features, barcodes = self.write_fixture(Path(temp))
+            matrix.write_text(
+                "%%MatrixMarket matrix coordinate integer general\n"
+                "3 2 1\n1 1 1.5\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "нецелое"):
+                validate_10x_files(matrix, features, barcodes)
+
+    def test_result_fingerprint_changes_when_result_changes(self):
+        metadata = {"model": "fixture", "revision": "abc"}
+        model_rows = [{"gene": "MDM2", "sign": "-", "rank": 1}]
+        decoder_rows = [{"gene": "MDM2", "source": "1.45", "predicted": "1.30"}]
+        original = canonical_result_fingerprint(metadata, model_rows, decoder_rows)
+        changed = canonical_result_fingerprint(
+            metadata, model_rows, [{"gene": "MDM2", "source": "1.45", "predicted": "1.31"}]
+        )
+        self.assertNotEqual(original, changed)
+
+    def test_validations_fail_closed_for_missing_or_unverified_records(self):
+        result_hash = "a" * 64
+        records = []
+        for kind in ("parser_consistency", "decoder_consistency"):
+            for round_number in (1, 2):
+                records.append({
+                    "validation_kind": kind,
+                    "validation_round": round_number,
+                    "status": "passed",
+                    "validator_version": f"{kind}-{round_number}",
+                    "checks": {
+                        "independent": True,
+                        "result_sha256": result_hash,
+                        "validator_sha256": str(round_number) * 64,
+                    },
+                    "discrepancies": [],
+                })
+        self.assertTrue(validations_are_current(records, result_hash))
+        self.assertFalse(validations_are_current(records[:3], result_hash))
+        records[0]["discrepancies"] = [{"field": "gene_count"}]
+        self.assertFalse(validations_are_current(records, result_hash))
+        records[0]["discrepancies"] = []
+        records[0]["checks"]["result_sha256"] = "b" * 64
+        self.assertFalse(validations_are_current(records, result_hash))
 
     def test_safe_filename_removes_parent_directories(self):
         self.assertEqual(safe_original_name("../../private/matrix.mtx"), "matrix.mtx")
