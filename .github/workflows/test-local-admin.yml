@@ -1,0 +1,43 @@
+name: Test local CellGemma admin and intake validators
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cellgemma_local_app.py"
+      - "cellgemma_local_core.py"
+      - "запустить_админку.py"
+      - "tests/**"
+      - ".streamlit/config.toml"
+      - ".github/workflows/test-local-admin.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "cellgemma_local_app.py"
+      - "cellgemma_local_core.py"
+      - "запустить_админку.py"
+      - "tests/**"
+      - ".streamlit/config.toml"
+      - ".github/workflows/test-local-admin.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test-local-admin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Compile Python modules
+        run: |
+          python -m py_compile \
+            cellgemma_local_app.py \
+            cellgemma_local_core.py \
+            "запустить_админку.py"
+      - name: Test safe file intake checks
+        run: python -m unittest discover -s tests -v
