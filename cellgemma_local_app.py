@@ -423,16 +423,16 @@ def page_overview() -> None:
     st.subheader("Последние события")
     rows = query_all(
         """
-        SELECT event_id, event_type, message, occurred_at
-        FROM cellgemma.analysis_events
+        SELECT audit_id, entity_type, entity_id, action, old_values, new_values, occurred_at
+        FROM cellgemma.admin_audit_log
         ORDER BY occurred_at DESC
-        LIMIT 10
+        LIMIT 20
         """
     )
     if rows:
         st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
     else:
-        st.caption("Событий пока нет.")
+        st.caption("Записей аудита пока нет. Старые события модели хранятся отдельно в analysis_events.")
 
 
 def page_upload() -> None:
