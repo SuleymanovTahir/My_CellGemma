@@ -42,17 +42,29 @@ MAX_SINGLE_UPLOAD_BYTES = 128 * 1024 * 1024
 def local_db_connection() -> psycopg.Connection:
     """Connect only to loopback PostgreSQL. This UI never connects to Supabase."""
     load_dotenv(ENV_FILE, override=False)
-    database_url = os.getenv("LOCAL_DATABASE_URL") or os.getenv("DATABASE_URL")
-    if database_url:
+    local_database_url = os.getenv("LOCAL_DATABASE_URL")
+    if local_database_url:
+        parsed = urlparse(local_database_url)
+        if parsed.scheme not in {"postgres", "postgresql"} or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise RuntimeError("LOCAL_DATABASE_URL должен указывать только на PostgreSQL localhost.")
+        return psycopg.connect(local_database_url, connect_timeout=8, row_factory=dict_row)
+
+    local_keys = (
+        "LOCAL_PGHOST", "LOCAL_PGPORT", "LOCAL_PGDATABASE", "LOCAL_PGUSER",
+        "LOCAL_PGPASSWORD", "LOCAL_POSTGRES_PASSWORD",
+    )
+    has_explicit_local_parameters = any(os.getenv(key) for key in local_keys)
+    database_url = os.getenv("DATABASE_URL")
+    if database_url and not has_explicit_local_parameters:
         parsed = urlparse(database_url)
-        if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        if parsed.scheme not in {"postgres", "postgresql"} or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise RuntimeError(
-                "Локальная админка разрешает только PostgreSQL на этом компьютере. "
-                "Удалённая база или Supabase здесь запрещены."
+                "Локальная админка разрешает только PostgreSQL localhost. "
+                "Удалённый DATABASE_URL/Supabase не будет использован."
             )
         return psycopg.connect(database_url, connect_timeout=8, row_factory=dict_row)
 
-    host = os.getenv("LOCAL_PGHOST", "localhost")
+    host = os.getenv("LOCAL_PGHOST") or os.getenv("PGHOST") or "localhost"
     if host not in {"localhost", "127.0.0.1", "::1"}:
         raise RuntimeError("LOCAL_PGHOST должен указывать на localhost / 127.0.0.1.")
     password = (
