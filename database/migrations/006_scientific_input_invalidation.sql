@@ -43,7 +43,7 @@ $$;
 CREATE OR REPLACE FUNCTION cellgemma.invalidate_run_validation_after_result_change()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-AS $
+AS $$
 DECLARE
     affected_run_id BIGINT;
 BEGIN
