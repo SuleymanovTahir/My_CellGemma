@@ -152,90 +152,6 @@ def supabase_connection_kwargs() -> dict[str, Any]:
     }
 
 
-def split_sql(sql_text: str) -> list[str]:
-    """Split SQL while respecting quoted strings, comments and dollar-quoted bodies."""
-    statements: list[str] = []
-    start = 0
-    index = 0
-    state = "normal"
-    dollar_tag: str | None = None
-
-    while index < len(sql_text):
-        char = sql_text[index]
-        nxt = sql_text[index + 1] if index + 1 < len(sql_text) else ""
-
-        if state == "line_comment":
-            if char == "\n":
-                state = "normal"
-            index += 1
-            continue
-        if state == "block_comment":
-            if char == "*" and nxt == "/":
-                state = "normal"
-                index += 2
-            else:
-                index += 1
-            continue
-        if state in {"single_quote", "double_quote"}:
-            quote = "'" if state == "single_quote" else '"'
-            if char == quote:
-                if nxt == quote:
-                    index += 2
-                    continue
-                state = "normal"
-            elif char == "\\" and state == "single_quote":
-                index += 2
-                continue
-            index += 1
-            continue
-        if state == "dollar_quote":
-            if sql_text.startswith(dollar_tag or "", index):
-                index += len(dollar_tag or "")
-                state = "normal"
-                dollar_tag = None
-            else:
-                index += 1
-            continue
-
-        if char == "-" and nxt == "-":
-            state = "line_comment"
-            index += 2
-            continue
-        if char == "/" and nxt == "*":
-            state = "block_comment"
-            index += 2
-            continue
-        if char == "'":
-            state = "single_quote"
-            index += 1
-            continue
-        if char == '"':
-            state = "double_quote"
-            index += 1
-            continue
-        if char == "$":
-            match = re.match(r"\$[A-Za-z_][A-Za-z0-9_]*\$|\$\$", sql_text[index:])
-            if match:
-                dollar_tag = match.group(0)
-                state = "dollar_quote"
-                index += len(dollar_tag)
-                continue
-        if char == ";":
-            statement = sql_text[start:index].strip()
-            if statement:
-                statements.append(statement)
-            start = index + 1
-        index += 1
-
-    if state in {"single_quote", "double_quote", "block_comment", "dollar_quote"}:
-        raise ValueError(f"Незакрытая SQL-конструкция: {state}")
-    tail = sql_text[start:].strip()
-    if tail:
-        statements.append(tail)
-    return statements
-
-
-
 def migration_version(path: Path) -> int:
     match = re.match(r"^(\d+)_.*\.sql$", path.name)
     if not match:
@@ -293,13 +209,14 @@ def apply_migrations(connection: psycopg.Connection[Any]) -> None:
             print(f"  Миграция {path.name}: уже применена")
             continue
 
-        statements = split_sql(content)
-        if not statements:
+        if not content.strip():
             raise RuntimeError(f"Миграция пуста: {path.name}")
 
+        # Send the complete migration as one PostgreSQL simple-query message.
+        # PostgreSQL, not a home-grown semicolon parser, handles dollar-quoted
+        # PL/pgSQL bodies, comments and embedded semicolons.
         with connection.transaction():
-            for statement in statements:
-                connection.execute(statement)
+            connection.execute(content, prepare=False)
             connection.execute(
                 """
                 INSERT INTO cellgemma.schema_migrations
