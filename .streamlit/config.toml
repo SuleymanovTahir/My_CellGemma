@@ -3,7 +3,7 @@ address = "127.0.0.1"
 headless = false
 enableCORS = true
 enableXsrfProtection = true
-maxUploadSize = 512
+maxUploadSize = 128
 enableStaticServing = false
 
 [browser]

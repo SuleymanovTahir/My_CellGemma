@@ -33,7 +33,8 @@ from cellgemma_local_core import (
 ROOT = Path(__file__).resolve().parent
 ENV_FILE = ROOT / ".env"
 DATA_DIR = ROOT / "Мои_данные" / "2_Данные_о_клетках_scRNA-seq" / "web_uploads"
-REQUIRED_SCHEMA_VERSION = 5
+ARTIFACT_DIR = ROOT / "Мои_данные" / "3_Отчёты_программы"
+REQUIRED_SCHEMA_VERSION = 6
 MAX_SAMPLE_UPLOAD_BYTES = 512 * 1024 * 1024
 MAX_SINGLE_UPLOAD_BYTES = 128 * 1024 * 1024
 
@@ -41,17 +42,29 @@ MAX_SINGLE_UPLOAD_BYTES = 128 * 1024 * 1024
 def local_db_connection() -> psycopg.Connection:
     """Connect only to loopback PostgreSQL. This UI never connects to Supabase."""
     load_dotenv(ENV_FILE, override=False)
-    database_url = os.getenv("LOCAL_DATABASE_URL") or os.getenv("DATABASE_URL")
-    if database_url:
+    local_database_url = os.getenv("LOCAL_DATABASE_URL")
+    if local_database_url:
+        parsed = urlparse(local_database_url)
+        if parsed.scheme not in {"postgres", "postgresql"} or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise RuntimeError("LOCAL_DATABASE_URL должен указывать только на PostgreSQL localhost.")
+        return psycopg.connect(local_database_url, connect_timeout=8, row_factory=dict_row)
+
+    local_keys = (
+        "LOCAL_PGHOST", "LOCAL_PGPORT", "LOCAL_PGDATABASE", "LOCAL_PGUSER",
+        "LOCAL_PGPASSWORD", "LOCAL_POSTGRES_PASSWORD",
+    )
+    has_explicit_local_parameters = any(os.getenv(key) for key in local_keys)
+    database_url = os.getenv("DATABASE_URL")
+    if database_url and not has_explicit_local_parameters:
         parsed = urlparse(database_url)
-        if parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        if parsed.scheme not in {"postgres", "postgresql"} or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise RuntimeError(
-                "Локальная админка разрешает только PostgreSQL на этом компьютере. "
-                "Удалённая база или Supabase здесь запрещены."
+                "Локальная админка разрешает только PostgreSQL localhost. "
+                "Удалённый DATABASE_URL/Supabase не будет использован."
             )
         return psycopg.connect(database_url, connect_timeout=8, row_factory=dict_row)
 
-    host = os.getenv("LOCAL_PGHOST", "localhost")
+    host = os.getenv("LOCAL_PGHOST") or os.getenv("PGHOST") or "localhost"
     if host not in {"localhost", "127.0.0.1", "::1"}:
         raise RuntimeError("LOCAL_PGHOST должен указывать на localhost / 127.0.0.1.")
     password = (
@@ -138,7 +151,7 @@ def show_db_setup_hint(error: str | None = None, version: int = 0) -> None:
         st.code(error)
     st.markdown(
         "Сначала обнови проект, установи зависимости и примени миграции. "
-        "Админка ожидает версию схемы **5**."
+        "Админка ожидает версию схемы **6**."
     )
     st.code(
         "cd ~/cellgemma-m4\n"
@@ -163,6 +176,17 @@ def display_schema_warning() -> bool:
 def safe_storage_path(path_text: str) -> Path | None:
     candidate = Path(path_text).expanduser().resolve()
     root = DATA_DIR.resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    return candidate
+
+
+def safe_artifact_path(path_text: str) -> Path | None:
+    """Allow deleting only generated artifacts inside the dedicated reports folder."""
+    candidate = Path(path_text).expanduser().resolve()
+    root = ARTIFACT_DIR.resolve()
     try:
         candidate.relative_to(root)
     except ValueError:
@@ -329,6 +353,7 @@ def parse_upload_for_10x(
     annotations_file,
     barcode_column: str,
     cell_type_column: str,
+    matrix_scale: str = "unknown",
 ) -> tuple[dict, dict, list[dict], list[tuple[str, str, bytes]]]:
     with tempfile.TemporaryDirectory(prefix="cellgemma_10x_check_") as temp_dir:
         temp = Path(temp_dir)
@@ -348,7 +373,8 @@ def parse_upload_for_10x(
             assets.append((role, name, data))
 
         matrix_info = validate_10x_files(
-            paths["matrix_mtx"], paths["features_tsv"], paths["barcodes_tsv"]
+            paths["matrix_mtx"], paths["features_tsv"], paths["barcodes_tsv"],
+            matrix_scale=matrix_scale,
         )
         annotation_data = annotations_file.getvalue()
         annotation_info = validate_cell_annotations(
@@ -525,21 +551,39 @@ def page_upload() -> None:
                 from cellgemma_local_core import read_annotation_frame
                 frame = read_annotation_frame(annotations_file.getvalue(), annotations_file.name)
                 columns = [str(column) for column in frame.columns]
-                barcode_guess = next((x for x in columns if x.lower() in {"barcode", "barcodes", "cell_id", "cell"}), columns[0])
-                type_guess = next((x for x in columns if "cell" in x.lower() and "type" in x.lower()), columns[-1])
+                if not columns:
+                    raise ValueError("В таблице аннотаций не найдены колонки.")
+                barcode_guess = next(
+                    (x for x in columns if x.lower() in {"barcode", "barcodes", "cell_id", "cell"}),
+                    None,
+                )
+                type_guess = next(
+                    (x for x in columns if x.lower() in {"cell_type", "celltype", "cell_type_label", "cell_ontology_class"}),
+                    None,
+                )
+                barcode_options = ["— выбери колонку —", *columns]
                 a, b = st.columns(2)
                 with a:
-                    barcode_column = st.selectbox(
+                    barcode_selection = st.selectbox(
                         "Колонка barcode",
-                        columns,
-                        index=columns.index(barcode_guess),
+                        barcode_options,
+                        index=barcode_options.index(barcode_guess) if barcode_guess else 0,
+                        key="annotation_barcode_column",
                     )
+                    barcode_column = None if barcode_selection.startswith("—") else barcode_selection
+                type_candidates = [column for column in columns if column != barcode_column]
+                type_options = ["— выбери колонку —", *type_candidates]
                 with b:
-                    cell_type_column = st.selectbox(
+                    type_selection = st.selectbox(
                         "Колонка типа клеток",
-                        columns,
-                        index=columns.index(type_guess),
+                        type_options,
+                        index=type_options.index(type_guess) if type_guess in type_candidates else 0,
+                        key="annotation_cell_type_column",
+                        disabled=not barcode_column or not type_candidates,
                     )
+                    cell_type_column = None if type_selection.startswith("—") else type_selection
+                if not type_candidates and barcode_column:
+                    st.error("Для barcode и типа клетки нужны две разные колонки.")
                 st.dataframe(frame.head(8), use_container_width=True, hide_index=True)
             except Exception as exc:
                 st.error(f"Не удалось прочитать таблицу аннотаций: {exc}")
@@ -629,7 +673,10 @@ def page_upload() -> None:
                         temp_file.write(h5ad_file.getvalue())
                         temp_file.flush()
                         progress.progress(35, text="Проверка структуры, матрицы и аннотаций H5AD")
-                        metadata = inspect_h5ad(Path(temp_file.name), cell_type_column, matrix_source=matrix_source)
+                        metadata = inspect_h5ad(
+                            Path(temp_file.name), cell_type_column,
+                            matrix_source=matrix_source, matrix_scale=matrix_scale,
+                        )
                     metadata["selected_matrix_source"] = matrix_source
                     cell_types = metadata["cell_types"]
                     metadata["input_type"] = "h5ad"
@@ -638,12 +685,12 @@ def page_upload() -> None:
                 else:
                     if any(item is None for item in (matrix_file, features_file, barcodes_file, annotations_file)):
                         raise ValueError("Для 10x загрузи matrix.mtx, features.tsv, barcodes.tsv и таблицу аннотаций.")
-                    if not barcode_column or not cell_type_column:
-                        raise ValueError("Выбери в таблице аннотаций колонки barcode и тип клетки.")
+                    if not barcode_column or not cell_type_column or barcode_column == cell_type_column:
+                        raise ValueError("Выбери две разные колонки: одну для barcode, другую для типа клетки.")
                     progress.progress(10, text="Проверка размеров и структуры файлов 10x")
                     matrix_info, annotation_info, cell_types, assets = parse_upload_for_10x(
                         matrix_file, features_file, barcodes_file, annotations_file,
-                        barcode_column, cell_type_column,
+                        barcode_column, cell_type_column, matrix_scale,
                     )
                     metadata = {
                         "input_type": "10x",
@@ -697,7 +744,7 @@ def page_upload() -> None:
 
 def delete_dataset(dataset_id: int) -> tuple[bool, str]:
     row = query_one(
-        "SELECT local_file_path FROM cellgemma.datasets WHERE dataset_id = %s",
+        "SELECT * FROM cellgemma.datasets WHERE dataset_id = %s",
         (dataset_id,),
     )
     if not row:
@@ -714,9 +761,17 @@ def delete_dataset(dataset_id: int) -> tuple[bool, str]:
     )
     with local_db_connection() as conn:
         with conn.transaction():
+            audit_change(
+                conn, "dataset", int(dataset_id), "delete",
+                old_values={
+                    "display_name": row.get("display_name"),
+                    "source_type": row.get("source_type"),
+                    "file_sha256": row.get("file_sha256"),
+                },
+            )
             conn.execute("DELETE FROM cellgemma.datasets WHERE dataset_id = %s", (dataset_id,))
     candidate = safe_storage_path(row["local_file_path"]) if row.get("local_file_path") else None
-    if candidate:
+    if candidate and candidate.parent.exists():
         shutil.rmtree(candidate.parent, ignore_errors=True)
     else:
         for item in paths:
@@ -727,14 +782,39 @@ def delete_dataset(dataset_id: int) -> tuple[bool, str]:
 
 
 def delete_run(run_id: int) -> tuple[bool, str]:
+    row = query_one(
+        "SELECT run_id, condition_id, attempt_number, attempt_kind, status "
+        "FROM cellgemma.analysis_runs WHERE run_id = %s",
+        (run_id,),
+    )
+    if not row:
+        return False, "Попытка не найдена."
     child_runs = query_one(
         "SELECT COUNT(*) AS n FROM cellgemma.analysis_runs WHERE retry_of_run_id = %s",
         (run_id,),
     )["n"]
     if child_runs:
         return False, "Нельзя удалить попытку: на неё ссылаются последующие попытки. Удалите цепочку целиком после экспорта."
+    artifact_rows = query_all(
+        "SELECT local_file_path FROM cellgemma.analysis_artifacts WHERE run_id = %s",
+        (run_id,),
+    )
+    artifact_paths = [
+        safe_artifact_path(item["local_file_path"])
+        for item in artifact_rows
+        if item.get("local_file_path")
+    ]
     with local_db_connection() as conn:
         with conn.transaction():
+            audit_change(
+                conn, "analysis_run", int(run_id), "delete",
+                old_values={
+                    "condition_id": row["condition_id"],
+                    "attempt_number": row["attempt_number"],
+                    "attempt_kind": row["attempt_kind"],
+                    "status": row["status"],
+                },
+            )
             for table in (
                 "analysis_run_validations",
                 "analysis_events",
@@ -746,7 +826,18 @@ def delete_run(run_id: int) -> tuple[bool, str]:
             ):
                 conn.execute(f"DELETE FROM cellgemma.{table} WHERE run_id = %s", (run_id,))
             conn.execute("DELETE FROM cellgemma.analysis_runs WHERE run_id = %s", (run_id,))
-    return True, "Попытка и связанные вычисленные записи удалены."
+
+    for candidate in artifact_paths:
+        if candidate and candidate.is_file():
+            candidate.unlink(missing_ok=True)
+            parent = candidate.parent
+            if parent != ARTIFACT_DIR.resolve() and ARTIFACT_DIR.resolve() in parent.parents:
+                try:
+                    parent.rmdir()
+                except OSError:
+                    pass
+    return True, "Попытка, её записи и локальные файлы артефактов удалены."
+
 
 
 def page_history() -> None:
@@ -868,17 +959,40 @@ def page_history() -> None:
                 if not new_cell_type.strip():
                     st.error("Укажи название типа клеток.")
                 else:
-                    execute(
-                        """
-                        INSERT INTO cellgemma.dataset_cell_types
-                            (dataset_id, cell_type, cell_count, annotation_source, description)
-                        VALUES (%s, %s, %s, 'manual', %s)
-                        ON CONFLICT (dataset_id, cell_type)
-                        DO UPDATE SET cell_count = EXCLUDED.cell_count,
-                                      description = EXCLUDED.description
-                        """,
-                        (selected_id, new_cell_type.strip(), int(new_cell_count), new_cell_description),
-                    )
+                    with local_db_connection() as conn:
+                        with conn.transaction():
+                            existing_type = conn.execute(
+                                """
+                                SELECT dataset_cell_type_id, cell_count, description
+                                FROM cellgemma.dataset_cell_types
+                                WHERE dataset_id = %s AND cell_type = %s
+                                """,
+                                (selected_id, new_cell_type.strip()),
+                            ).fetchone()
+                            saved_type_id = conn.execute(
+                                """
+                                INSERT INTO cellgemma.dataset_cell_types
+                                    (dataset_id, cell_type, cell_count, annotation_source, description)
+                                VALUES (%s, %s, %s, 'manual', %s)
+                                ON CONFLICT (dataset_id, cell_type)
+                                DO UPDATE SET cell_count = EXCLUDED.cell_count,
+                                              description = EXCLUDED.description
+                                RETURNING dataset_cell_type_id
+                                """,
+                                (selected_id, new_cell_type.strip(), int(new_cell_count), new_cell_description),
+                            ).fetchone()["dataset_cell_type_id"]
+                            audit_change(
+                                conn, "dataset_cell_type",
+                                int(saved_type_id),
+                                "update" if existing_type else "create",
+                                old_values=dict(existing_type) if existing_type else None,
+                                new_values={
+                                    "dataset_id": int(selected_id),
+                                    "cell_type": new_cell_type.strip(),
+                                    "cell_count": int(new_cell_count),
+                                    "description": new_cell_description,
+                                },
+                            )
                     st.success("Тип клеток добавлен или обновлён.")
                     st.rerun()
             if cell_type_rows:
@@ -899,23 +1013,32 @@ def page_history() -> None:
                     )
                     update_type = st.form_submit_button("Сохранить описание")
                 if update_type:
-                    execute(
-                        """
-                        UPDATE cellgemma.dataset_cell_types
-                        SET description = %s
-                        WHERE dataset_cell_type_id = %s
-                        """,
-                        (type_description, selected_type["dataset_cell_type_id"]),
-                    )
+                    with local_db_connection() as conn:
+                        with conn.transaction():
+                            conn.execute(
+                                """
+                                UPDATE cellgemma.dataset_cell_types
+                                SET description = %s
+                                WHERE dataset_cell_type_id = %s
+                                """,
+                                (type_description, selected_type["dataset_cell_type_id"]),
+                            )
+                            audit_change(
+                                conn, "dataset_cell_type", int(selected_type["dataset_cell_type_id"]), "update",
+                                old_values={"cell_type": selected_type["cell_type"], "description": selected_type.get("description")},
+                                new_values={"cell_type": selected_type["cell_type"], "description": type_description},
+                            )
                     st.success("Описание типа клеток сохранено.")
                     st.rerun()
                 used_in_conditions = query_one(
                     """
                     SELECT COUNT(*) AS n
-                    FROM cellgemma.batch_conditions
-                    WHERE exact_prompt_inputs->>'selected_cell_type' = %s
+                    FROM cellgemma.analysis_batches b
+                    JOIN cellgemma.batch_conditions c USING (batch_id)
+                    WHERE b.dataset_id = %s
+                      AND c.exact_prompt_inputs->>'selected_cell_type' = %s
                     """,
-                    (selected_type["cell_type"],),
+                    (selected_id, selected_type["cell_type"]),
                 )["n"]
                 if used_in_conditions:
                     st.caption("Тип уже указан в условиях пакетов; удаление запрещено.")
@@ -931,10 +1054,16 @@ def page_history() -> None:
                         if delete_type_confirm != f"DELETE CELL TYPE {selected_type['cell_type']}":
                             st.error("Подтверждение не совпадает.")
                         else:
-                            execute(
-                                "DELETE FROM cellgemma.dataset_cell_types WHERE dataset_cell_type_id = %s",
-                                (selected_type["dataset_cell_type_id"],),
-                            )
+                            with local_db_connection() as conn:
+                                with conn.transaction():
+                                    conn.execute(
+                                        "DELETE FROM cellgemma.dataset_cell_types WHERE dataset_cell_type_id = %s",
+                                        (selected_type["dataset_cell_type_id"],),
+                                    )
+                                    audit_change(
+                                        conn, "dataset_cell_type", int(selected_type["dataset_cell_type_id"]), "delete",
+                                        old_values={"dataset_id": int(selected_id), "cell_type": selected_type["cell_type"]},
+                                    )
                             st.success("Тип клеток удалён из метаданных. Исходная таблица аннотаций не изменялась.")
                             st.rerun()
         else:
@@ -952,13 +1081,19 @@ def page_history() -> None:
                 create = st.form_submit_button("Создать пакет")
             if create:
                 with local_db_connection() as conn:
-                    conn.execute(
-                        """
-                        INSERT INTO cellgemma.analysis_batches (dataset_id, batch_name, notes)
-                        VALUES (%s, %s, %s)
-                        """,
-                        (label_map[selected], batch_name.strip() or None, notes),
-                    )
+                    with conn.transaction():
+                        new_batch_id = conn.execute(
+                            """
+                            INSERT INTO cellgemma.analysis_batches (dataset_id, batch_name, notes)
+                            VALUES (%s, %s, %s)
+                            RETURNING batch_id
+                            """,
+                            (label_map[selected], batch_name.strip() or None, notes),
+                        ).fetchone()["batch_id"]
+                        audit_change(
+                            conn, "batch", int(new_batch_id), "create",
+                            new_values={"dataset_id": int(label_map[selected]), "batch_name": batch_name.strip() or None, "notes": notes},
+                        )
                 st.success("Пакет создан как черновик. Добавь в него условия воздействия.")
                 st.rerun()
 
@@ -989,8 +1124,8 @@ def page_history() -> None:
             st.markdown("#### Условия внутри пакета")
             batch_conditions = query_all(
                 """
-                SELECT c.condition_id, c.sort_order, c.condition_type,
-                       c.compound_name_snapshot, c.concentration_value,
+                SELECT c.condition_id, c.sort_order, c.condition_type, c.compound_id,
+                       c.compound_name_snapshot, c.smiles_snapshot, c.concentration_value,
                        c.concentration_unit, c.replicate_number,
                        c.exact_prompt_inputs,
                        COUNT(r.run_id) AS attempts
@@ -1074,7 +1209,7 @@ def page_history() -> None:
                         "admin_note": condition_note,
                     }
                     with local_db_connection() as conn:
-                        conn.execute(
+                        new_condition_id = conn.execute(
                             """
                             INSERT INTO cellgemma.batch_conditions (
                                 batch_id, sort_order, condition_type, compound_id,
@@ -1083,6 +1218,7 @@ def page_history() -> None:
                                 replicate_number, exact_prompt_inputs
                             )
                             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            RETURNING condition_id
                             """,
                             (
                                 bid, next_order, condition_type,
@@ -1093,6 +1229,18 @@ def page_history() -> None:
                                 concentration_unit if condition_type == "drug" else None,
                                 int(replicate_number), Jsonb(prompt_inputs),
                             ),
+                        ).fetchone()["condition_id"]
+                        audit_change(
+                            conn, "batch_condition", int(new_condition_id), "create",
+                            new_values={
+                                "batch_id": int(bid),
+                                "condition_type": condition_type,
+                                "compound_name": selected_compound["display_name"] if condition_type == "drug" else None,
+                                "concentration_value": concentration if condition_type == "drug" else None,
+                                "concentration_unit": concentration_unit if condition_type == "drug" else None,
+                                "replicate_number": int(replicate_number),
+                                "exact_prompt_inputs": prompt_inputs,
+                            },
                         )
                     st.success("Условие добавлено. Оно пока не запускалось на модели.")
                     st.rerun()
@@ -1111,6 +1259,27 @@ def page_history() -> None:
                 if int(selected_condition["attempts"]) == 0:
                     saved_prompt = selected_condition["exact_prompt_inputs"] or {}
                     with st.form(f"edit_condition_{selected_condition['condition_id']}"):
+                        current_compound_label = next(
+                            (
+                                label for label, compound_row in compound_map.items()
+                                if compound_row["compound_id"] == selected_condition["compound_id"]
+                            ),
+                            None,
+                        )
+                        edited_compound_key = None
+                        edited_compound = None
+                        if selected_condition["condition_type"] == "drug":
+                            if not compound_map:
+                                st.error("В справочнике нет препаратов. Сначала добавь препарат.")
+                            else:
+                                edited_compound_key = st.selectbox(
+                                    "Препарат",
+                                    list(compound_map),
+                                    index=list(compound_map).index(current_compound_label)
+                                    if current_compound_label in compound_map else 0,
+                                    key=f"edit_condition_compound_{selected_condition['condition_id']}",
+                                )
+                                edited_compound = compound_map[edited_compound_key]
                         edited_concentration = st.number_input(
                             "Новая концентрация",
                             min_value=0.0,
@@ -1138,7 +1307,13 @@ def page_history() -> None:
                             value=int(selected_condition["replicate_number"]),
                             step=1,
                         )
-                        save_condition = st.form_submit_button("Сохранить условие")
+                        save_condition = st.form_submit_button(
+                            "Сохранить условие",
+                            disabled=(
+                                selected_condition["condition_type"] == "drug"
+                                and (edited_compound is None or not edited_compound["smiles"])
+                            ),
+                        )
                     if save_condition:
                         if selected_condition["condition_type"] == "drug" and edited_concentration <= 0:
                             st.error("Концентрация должна быть больше нуля.")
@@ -1147,20 +1322,48 @@ def page_history() -> None:
                                 **saved_prompt,
                                 "selected_cell_type": None if edited_cell_type == "Все типы клеток" else edited_cell_type,
                             }
-                            execute(
-                                """
-                                UPDATE cellgemma.batch_conditions
-                                SET concentration_value = %s, concentration_unit = %s,
-                                    replicate_number = %s, exact_prompt_inputs = %s
-                                WHERE condition_id = %s
-                                """,
-                                (
-                                    edited_concentration if selected_condition["condition_type"] == "drug" else None,
-                                    edited_unit if selected_condition["condition_type"] == "drug" else None,
-                                    int(edited_replicate), Jsonb(prompt_inputs),
-                                    selected_condition["condition_id"],
-                                ),
-                            )
+                            with local_db_connection() as conn:
+                                with conn.transaction():
+                                    conn.execute(
+                                        """
+                                        UPDATE cellgemma.batch_conditions
+                                        SET compound_id = %s, compound_name_snapshot = %s,
+                                            smiles_snapshot = %s, concentration_value = %s,
+                                            concentration_unit = %s, replicate_number = %s,
+                                            exact_prompt_inputs = %s
+                                        WHERE condition_id = %s
+                                        """,
+                                        (
+                                            edited_compound["compound_id"] if edited_compound else None,
+                                            edited_compound["display_name"] if edited_compound else None,
+                                            edited_compound["smiles"] if edited_compound else None,
+                                            edited_concentration if selected_condition["condition_type"] == "drug" else None,
+                                            edited_unit if selected_condition["condition_type"] == "drug" else None,
+                                            int(edited_replicate), Jsonb(prompt_inputs),
+                                            selected_condition["condition_id"],
+                                        ),
+                                    )
+                                    audit_change(
+                                        conn, "batch_condition", int(selected_condition["condition_id"]), "update",
+                                        old_values={
+                                            "compound_id": selected_condition["compound_id"],
+                                            "compound_name": selected_condition["compound_name_snapshot"],
+                                            "smiles": selected_condition["smiles_snapshot"],
+                                            "concentration_value": selected_condition["concentration_value"],
+                                            "concentration_unit": selected_condition["concentration_unit"],
+                                            "replicate_number": selected_condition["replicate_number"],
+                                            "exact_prompt_inputs": saved_prompt,
+                                        },
+                                        new_values={
+                                            "compound_id": edited_compound["compound_id"] if edited_compound else None,
+                                            "compound_name": edited_compound["display_name"] if edited_compound else None,
+                                            "smiles": edited_compound["smiles"] if edited_compound else None,
+                                            "concentration_value": edited_concentration if selected_condition["condition_type"] == "drug" else None,
+                                            "concentration_unit": edited_unit if selected_condition["condition_type"] == "drug" else None,
+                                            "replicate_number": int(edited_replicate),
+                                            "exact_prompt_inputs": prompt_inputs,
+                                        },
+                                    )
                             st.success("Условие обновлено.")
                             st.rerun()
                     confirm_condition = st.text_input(
@@ -1171,10 +1374,22 @@ def page_history() -> None:
                         if confirm_condition != f"DELETE CONDITION {selected_condition['condition_id']}":
                             st.error("Подтверждение не совпадает.")
                         else:
-                            execute(
-                                "DELETE FROM cellgemma.batch_conditions WHERE condition_id = %s",
-                                (selected_condition["condition_id"],),
-                            )
+                            with local_db_connection() as conn:
+                                with conn.transaction():
+                                    conn.execute(
+                                        "DELETE FROM cellgemma.batch_conditions WHERE condition_id = %s",
+                                        (selected_condition["condition_id"],),
+                                    )
+                                    audit_change(
+                                        conn, "batch_condition", int(selected_condition["condition_id"]), "delete",
+                                        old_values={
+                                            "batch_id": int(bid),
+                                            "condition_type": selected_condition["condition_type"],
+                                            "compound_name": selected_condition["compound_name_snapshot"],
+                                            "concentration_value": selected_condition["concentration_value"],
+                                            "concentration_unit": selected_condition["concentration_unit"],
+                                        },
+                                    )
                             st.success("Условие удалено.")
                             st.rerun()
                 else:
@@ -1195,6 +1410,10 @@ def page_history() -> None:
                 else:
                     with local_db_connection() as conn:
                         with conn.transaction():
+                            audit_change(
+                                conn, "batch", int(bid), "delete",
+                                old_values={"batch_name": batch_row["batch_name"], "dataset_id": int(batch_row["dataset_id"])},
+                            )
                             conn.execute("DELETE FROM cellgemma.batch_conditions WHERE batch_id = %s", (bid,))
                             conn.execute("DELETE FROM cellgemma.analysis_events WHERE batch_id = %s", (bid,))
                             conn.execute("DELETE FROM cellgemma.analysis_errors WHERE batch_id = %s", (bid,))
@@ -1259,12 +1478,21 @@ def page_history() -> None:
                     "Она должна остаться неполной; для продолжения создаётся новая связанная попытка."
                 )
             run_note = query_one("SELECT admin_note FROM cellgemma.analysis_runs WHERE run_id = %s", (run_id,))
-            run_note = query_one("SELECT admin_note FROM cellgemma.analysis_runs WHERE run_id = %s", (run_id,))
             with st.form("edit_run_note"):
                 note = st.text_area("Внутренняя заметка", value=run_note["admin_note"] or "")
                 save_note = st.form_submit_button("Сохранить заметку")
             if save_note:
-                execute("UPDATE cellgemma.analysis_runs SET admin_note = %s WHERE run_id = %s", (note, run_id))
+                with local_db_connection() as conn:
+                    with conn.transaction():
+                        conn.execute(
+                            "UPDATE cellgemma.analysis_runs SET admin_note = %s WHERE run_id = %s",
+                            (note, run_id),
+                        )
+                        audit_change(
+                            conn, "analysis_run", int(run_id), "update",
+                            old_values={"admin_note": run_note["admin_note"]},
+                            new_values={"admin_note": note},
+                        )
                 st.success("Заметка сохранена.")
                 st.rerun()
             st.caption("Удаление попытки удаляет связанные вычисленные строки и историю её проверок.")
@@ -1293,13 +1521,24 @@ def page_history() -> None:
             if not compound_name.strip():
                 st.error("Укажи название препарата.")
             else:
-                execute(
-                    """
-                    INSERT INTO cellgemma.compounds (display_name, smiles, external_identifier, notes)
-                    VALUES (%s, %s, %s, %s)
-                    """,
-                    (compound_name.strip(), smiles.strip() or None, external_id.strip() or None, compound_notes),
-                )
+                with local_db_connection() as conn:
+                    with conn.transaction():
+                        new_compound_id = conn.execute(
+                            """
+                            INSERT INTO cellgemma.compounds (display_name, smiles, external_identifier, notes)
+                            VALUES (%s, %s, %s, %s)
+                            RETURNING compound_id
+                            """,
+                            (compound_name.strip(), smiles.strip() or None, external_id.strip() or None, compound_notes),
+                        ).fetchone()["compound_id"]
+                        audit_change(
+                            conn, "compound", int(new_compound_id), "create",
+                            new_values={
+                                "display_name": compound_name.strip(),
+                                "smiles": smiles.strip() or None,
+                                "external_identifier": external_id.strip() or None,
+                            },
+                        )
                 st.success("Препарат добавлен.")
                 st.rerun()
         if compounds:
@@ -1317,19 +1556,44 @@ def page_history() -> None:
                 new_notes = st.text_area("Заметки", value=current_compound["notes"] or "")
                 update_compound = st.form_submit_button("Сохранить препарат")
             if update_compound:
-                execute(
-                    """
-                    UPDATE cellgemma.compounds
-                    SET display_name = %s, smiles = %s, external_identifier = %s, notes = %s
-                    WHERE compound_id = %s
-                    """,
-                    (new_name.strip(), new_smiles.strip() or None, new_external.strip() or None, new_notes, selected_compound_id),
-                )
+                with local_db_connection() as conn:
+                    with conn.transaction():
+                        conn.execute(
+                            """
+                            UPDATE cellgemma.compounds
+                            SET display_name = %s, smiles = %s, external_identifier = %s, notes = %s
+                            WHERE compound_id = %s
+                            """,
+                            (new_name.strip(), new_smiles.strip() or None, new_external.strip() or None, new_notes, selected_compound_id),
+                        )
+                        audit_change(
+                            conn, "compound", int(selected_compound_id), "update",
+                            old_values={
+                                "display_name": current_compound["display_name"],
+                                "smiles": current_compound["smiles"],
+                                "external_identifier": current_compound["external_identifier"],
+                            },
+                            new_values={
+                                "display_name": new_name.strip(),
+                                "smiles": new_smiles.strip() or None,
+                                "external_identifier": new_external.strip() or None,
+                            },
+                        )
                 st.success("Карточка препарата обновлена.")
                 st.rerun()
             if st.button("Удалить препарат, если он ещё не используется", key="delete_compound"):
                 try:
-                    execute("DELETE FROM cellgemma.compounds WHERE compound_id = %s", (selected_compound_id,))
+                    with local_db_connection() as conn:
+                        with conn.transaction():
+                            audit_change(
+                                conn, "compound", int(selected_compound_id), "delete",
+                                old_values={
+                                    "display_name": current_compound["display_name"],
+                                    "smiles": current_compound["smiles"],
+                                    "external_identifier": current_compound["external_identifier"],
+                                },
+                            )
+                            conn.execute("DELETE FROM cellgemma.compounds WHERE compound_id = %s", (selected_compound_id,))
                     st.success("Препарат удалён.")
                     st.rerun()
                 except Exception:
@@ -1337,59 +1601,224 @@ def page_history() -> None:
 
 
 def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
-    params: tuple = ()
+    """Return only leaf attempts whose persisted rows reproduce the approved SHA-256."""
     filter_sql = ""
+    params: tuple = ()
     if batch_id is not None:
         filter_sql = "AND b.batch_id = %s"
         params = (batch_id,)
-    return query_all(
-        f"""
-        SELECT r.run_id, r.condition_id, r.attempt_number, r.input_tokens,
-               r.generated_tokens, r.max_new_tokens, r.finish_reason,
-               r.source_fingerprint, r.source_scale, r.mean_global_dataset,
-               r.decoder_name, r.decoder_revision, r.model_name, r.model_revision,
-               r.prompt_template_id, r.model_parameters, r.result_fingerprint,
-               d.dataset_id, c.compound_name_snapshot, c.smiles_snapshot,
-               c.concentration_value, c.concentration_unit,
-               b.batch_id, b.batch_name, d.display_name AS dataset_name,
-               d.organism, d.tissue, d.method_description, d.processing_description,
-               d.control_sample_available, d.control_sample_description,
-               d.normalization_method
-        FROM cellgemma.analysis_runs r
-        JOIN cellgemma.batch_conditions c USING (condition_id)
-        JOIN cellgemma.analysis_batches b USING (batch_id)
-        JOIN cellgemma.datasets d USING (dataset_id)
-        WHERE r.status = 'completed'
-          AND r.is_complete = TRUE
-          AND r.response_validation_status = 'valid'
-          AND r.numeric_reconstruction_status = 'available'
-          AND r.decoder_compatibility_status = 'compatible'
-          AND r.result_fingerprint IS NOT NULL
-          AND EXISTS (
-              SELECT 1
-              FROM cellgemma.analysis_run_validations v
-              WHERE v.run_id = r.run_id
-              GROUP BY v.run_id
-              HAVING COUNT(*) FILTER (
-                  WHERE v.status = 'passed' AND v.validation_round IN (1, 2)
-              ) = 4
-              AND COUNT(DISTINCT v.validation_kind) = 2
-              AND COUNT(DISTINCT v.validation_kind || ':' || v.validator_version) = 4
-              AND COUNT(DISTINCT v.checks->>'result_sha256') = 1
-              AND COUNT(*) FILTER (
-                  WHERE v.checks->>'result_sha256' = r.result_fingerprint
-              ) = 4
-              AND COUNT(*) FILTER (
-                  WHERE v.checks->>'independent' = 'true'
-                    AND (v.discrepancies = '[]'::jsonb)
-                    AND length(COALESCE(v.checks->>'validator_sha256', '')) = 64
-              ) = 4
-          )
-          {filter_sql}
-        ORDER BY r.created_at
-        """,
-        params,
-    )
+
+    eligible: list[dict] = []
+    with local_db_connection() as conn:
+        with conn.transaction():
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            candidates = conn.execute(
+                f"""
+                SELECT
+                    r.run_id, r.condition_id, r.attempt_number, r.retry_of_run_id,
+                    r.input_tokens, r.generated_tokens, r.max_new_tokens, r.finish_reason,
+                    r.status, r.is_complete, r.response_validation_status,
+                    r.numeric_reconstruction_status, r.decoder_compatibility_status,
+                    r.source_fingerprint, r.source_scale, r.mean_global_dataset,
+                    r.decoder_name, r.decoder_revision, r.model_name, r.model_revision,
+                    r.prompt_template_id, r.prompt_text, r.prompt_sha256,
+                    r.model_parameters, r.raw_model_response, r.metadata AS run_metadata,
+                    r.result_fingerprint,
+                    c.exact_prompt_inputs, c.condition_type, c.compound_name_snapshot,
+                    c.smiles_snapshot, c.concentration_value, c.concentration_unit,
+                    b.batch_id, b.batch_name, b.shared_parameters AS batch_shared_parameters,
+                    b.mean_global_dataset AS batch_mean_global_dataset,
+                    b.prompt_template_id AS batch_prompt_template_id,
+                    b.model_name AS batch_model_name, b.model_revision AS batch_model_revision,
+                    b.decoder_name AS batch_decoder_name, b.decoder_revision AS batch_decoder_revision,
+                    b.decoder_compatibility_status AS batch_decoder_compatibility_status,
+                    d.dataset_id, d.display_name AS dataset_name, d.file_sha256 AS dataset_file_sha256,
+                    d.metadata AS dataset_metadata, d.source_type AS dataset_source_type, d.organism, d.tissue,
+                    d.method_description, d.processing_description,
+                    d.control_sample_available, d.control_sample_description,
+                    d.normalization_method, d.assay, d.platform, d.pipeline_name,
+                    d.pipeline_version, d.gene_identifier_namespace
+                FROM cellgemma.analysis_runs r
+                JOIN cellgemma.batch_conditions c USING (condition_id)
+                JOIN cellgemma.analysis_batches b USING (batch_id)
+                JOIN cellgemma.datasets d USING (dataset_id)
+                WHERE r.status = 'completed'
+                  AND r.is_complete = TRUE
+                  AND r.finish_reason IS DISTINCT FROM 'length'
+                  AND r.response_validation_status = 'valid'
+                  AND r.numeric_reconstruction_status = 'available'
+                  AND r.decoder_compatibility_status = 'compatible'
+                  AND r.result_fingerprint IS NOT NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM cellgemma.analysis_runs child
+                      WHERE child.retry_of_run_id = r.run_id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM cellgemma.analysis_runs later
+                      WHERE later.condition_id = r.condition_id
+                        AND later.attempt_number > r.attempt_number
+                  )
+                  {filter_sql}
+                ORDER BY r.created_at
+                """,
+                params,
+            ).fetchall()
+
+            for candidate in candidates:
+                run_id = int(candidate["run_id"])
+                asset_rows = conn.execute(
+                    """
+                    SELECT asset_role, stored_path, sha256, size_bytes
+                    FROM cellgemma.dataset_assets
+                    WHERE dataset_id = %s
+                    ORDER BY asset_id
+                    """,
+                    (candidate["dataset_id"],),
+                ).fetchall()
+                if not asset_rows:
+                    continue
+
+                asset_manifest: list[dict] = []
+                actual_asset_hashes: list[str] = []
+                files_valid = True
+                for asset in asset_rows:
+                    try:
+                        local_path = safe_storage_path(asset["stored_path"])
+                        if (
+                            local_path is None
+                            or not local_path.is_file()
+                            or local_path.stat().st_size != int(asset["size_bytes"])
+                        ):
+                            files_valid = False
+                            break
+                        actual_sha256 = sha256_file(local_path)
+                    except (OSError, RuntimeError, ValueError):
+                        files_valid = False
+                        break
+                    if actual_sha256 != str(asset["sha256"]).strip():
+                        files_valid = False
+                        break
+                    actual_asset_hashes.append(actual_sha256)
+                    asset_manifest.append({
+                        "asset_role": asset["asset_role"],
+                        "sha256": actual_sha256,
+                        "size_bytes": int(asset["size_bytes"]),
+                    })
+                if not files_valid:
+                    continue
+                actual_dataset_manifest = hashlib.sha256(
+                    "".join(actual_asset_hashes).encode("utf-8")
+                ).hexdigest()
+                if actual_dataset_manifest != str(candidate["dataset_file_sha256"] or "").strip():
+                    continue
+
+                cell_type_manifest = conn.execute(
+                    """
+                    SELECT cell_type, cell_count, annotation_source, description, metadata
+                    FROM cellgemma.dataset_cell_types
+                    WHERE dataset_id = %s
+                    ORDER BY cell_type
+                    """,
+                    (candidate["dataset_id"],),
+                ).fetchall()
+                qc_manifest = conn.execute(
+                    """
+                    SELECT check_name, status, details
+                    FROM cellgemma.dataset_qc_checks
+                    WHERE dataset_id = %s
+                    ORDER BY check_name, details::text
+                    """,
+                    (candidate["dataset_id"],),
+                ).fetchall()
+                model_rows = conn.execute(
+                    """
+                    SELECT
+                        g.species, g.gene_symbol, g.stable_gene_id,
+                        gr.model_rank, gr.occurrence_number, gr.model_sign,
+                        gr.raw_model_token, gr.source_value, gr.predicted_value,
+                        gr.difference_value, gr.value_scale, gr.decoder_status,
+                        gr.metadata
+                    FROM cellgemma.gene_results gr
+                    JOIN cellgemma.genes g USING (gene_id)
+                    WHERE gr.run_id = %s
+                    ORDER BY gr.model_rank, g.gene_symbol
+                    """,
+                    (run_id,),
+                ).fetchall()
+                decoder_rows = conn.execute(
+                    """
+                    SELECT
+                        g.species, g.gene_symbol, g.stable_gene_id,
+                        v.vector_position, v.source_value, v.mean_global_value,
+                        v.residual_delta, v.predicted_expression,
+                        v.predicted_change_vs_source, v.value_scale,
+                        v.was_in_model_output, v.model_rank, v.model_sign
+                    FROM cellgemma.decoder_gene_values v
+                    JOIN cellgemma.genes g USING (gene_id)
+                    WHERE v.run_id = %s
+                    ORDER BY v.vector_position
+                    """,
+                    (run_id,),
+                ).fetchall()
+                validations = conn.execute(
+                    """
+                    SELECT validation_kind, validation_round, status,
+                           validator_version, checks, discrepancies
+                    FROM cellgemma.analysis_run_validations
+                    WHERE run_id = %s
+                    ORDER BY validation_kind, validation_round
+                    """,
+                    (run_id,),
+                ).fetchall()
+
+                run_metadata = {
+                    key: candidate.get(key)
+                    for key in (
+                        "run_id", "condition_id", "attempt_number", "retry_of_run_id", "input_tokens",
+                        "status", "is_complete", "finish_reason",
+                        "response_validation_status", "numeric_reconstruction_status",
+                        "decoder_compatibility_status", "model_name", "model_revision",
+                        "prompt_template_id", "prompt_text", "prompt_sha256",
+                        "model_parameters", "max_new_tokens", "generated_tokens",
+                        "raw_model_response", "run_metadata", "source_fingerprint",
+                        "source_scale", "mean_global_dataset", "decoder_name",
+                        "decoder_revision", "exact_prompt_inputs", "condition_type",
+                        "compound_name_snapshot", "smiles_snapshot", "concentration_value",
+                        "concentration_unit", "batch_id", "batch_shared_parameters",
+                        "batch_mean_global_dataset", "batch_prompt_template_id",
+                        "batch_model_name", "batch_model_revision", "batch_decoder_name",
+                        "batch_decoder_revision", "batch_decoder_compatibility_status",
+                        "dataset_id", "dataset_file_sha256", "dataset_metadata",
+                        "dataset_source_type", "organism", "tissue",
+                        "method_description", "processing_description",
+                        "normalization_method", "assay", "platform", "pipeline_name",
+                        "pipeline_version", "gene_identifier_namespace",
+                        "control_sample_available", "control_sample_description",
+                    )
+                }
+                run_metadata["dataset_assets"] = asset_manifest
+                run_metadata["dataset_cell_types"] = [dict(row) for row in cell_type_manifest]
+                run_metadata["dataset_qc_checks"] = [dict(row) for row in qc_manifest]
+                actual_fingerprint = canonical_result_fingerprint(
+                    run_metadata,
+                    [dict(row) for row in model_rows],
+                    [dict(row) for row in decoder_rows],
+                )
+                stored_fingerprint = str(candidate["result_fingerprint"]).strip()
+                validation_rows = [dict(row) for row in validations]
+
+                if stored_fingerprint != actual_fingerprint:
+                    continue
+                if not validations_are_current(validation_rows, actual_fingerprint):
+                    continue
+
+                item = dict(candidate)
+                item["result_fingerprint_verified_at_read"] = actual_fingerprint
+                eligible.append(item)
+
+    return eligible
 
 
 def build_doctor_docx(
@@ -1441,6 +1870,18 @@ def build_doctor_docx(
         document.add_paragraph(f"Ткань / источник: {item.get('tissue') or 'не указан'}")
         document.add_paragraph(f"Описание метода лаборатории: {item.get('method_description') or 'не указано'}")
         document.add_paragraph(f"Обработка данных: {item.get('processing_description') or 'не указана'}")
+        document.add_paragraph(f"Assay: {item.get('assay') or 'не указан'}")
+        document.add_paragraph(f"Платформа: {item.get('platform') or 'не указана'}")
+        document.add_paragraph(
+            f"Файл образца SHA-256: {item.get('dataset_file_sha256') or 'не указан'}"
+        )
+        document.add_paragraph(
+            f"Выбор типа клеток: {(item.get('exact_prompt_inputs') or {}).get('selected_cell_type') or 'все типы / не ограничен'}"
+        )
+        document.add_paragraph(
+            f"Контрольная сумма результата повторно сверена при экспорте: "
+            f"{item.get('result_fingerprint_verified_at_read') or 'не подтверждена'}"
+        )
         document.add_paragraph(
             "Контрольный образец: "
             + (
@@ -1555,6 +1996,8 @@ def page_compare_export() -> None:
     signatures = {
         (
             row["dataset_id"],
+            row.get("dataset_file_sha256"),
+            (row.get("exact_prompt_inputs") or {}).get("selected_cell_type"),
             row["source_fingerprint"],
             row["source_scale"],
             row["mean_global_dataset"],

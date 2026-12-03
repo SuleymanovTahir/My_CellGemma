@@ -15,6 +15,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any
 
 import psycopg
@@ -55,18 +56,45 @@ def load_settings() -> None:
 
 
 def local_connection_kwargs() -> dict[str, Any]:
-    """Read local PostgreSQL settings, supporting URL or individual PG variables."""
-    dsn = os.getenv("LOCAL_DATABASE_URL") or os.getenv("DATABASE_URL")
-    if dsn:
-        return {"conninfo": dsn}
+    """Resolve and strictly validate a loopback PostgreSQL target for local migrations."""
+    local_dsn = os.getenv("LOCAL_DATABASE_URL")
+    if local_dsn:
+        parsed = urlparse(local_dsn)
+        if parsed.scheme not in {"postgres", "postgresql"} or parsed.hostname not in {
+            "localhost", "127.0.0.1", "::1"
+        }:
+            raise RuntimeError(
+                "LOCAL_DATABASE_URL должен указывать только на PostgreSQL localhost. "
+                "Удалённые адреса, включая Supabase, запрещены."
+            )
+        return {"conninfo": local_dsn}
+
+    local_keys = (
+        "LOCAL_PGHOST", "LOCAL_PGPORT", "LOCAL_PGDATABASE", "LOCAL_PGUSER",
+        "LOCAL_PGPASSWORD", "LOCAL_POSTGRES_PASSWORD",
+    )
+    has_explicit_local_parameters = any(os.getenv(key) for key in local_keys)
+    generic_dsn = os.getenv("DATABASE_URL")
+    if generic_dsn and not has_explicit_local_parameters:
+        parsed = urlparse(generic_dsn)
+        if parsed.scheme not in {"postgres", "postgresql"} or parsed.hostname not in {
+            "localhost", "127.0.0.1", "::1"
+        }:
+            raise RuntimeError(
+                "DATABASE_URL не указывает на локальный PostgreSQL. "
+                "Для режима --only local настрой отдельные LOCAL_PG* переменные; "
+                "для Supabase используй --only supabase."
+            )
+        return {"conninfo": generic_dsn}
 
     host = os.getenv("LOCAL_PGHOST") or os.getenv("PGHOST") or "localhost"
+    if host not in {"localhost", "127.0.0.1", "::1"}:
+        raise RuntimeError(
+            "Локальная миграция разрешена только на localhost/127.0.0.1/::1. "
+            "Удалённый PGHOST не будет использован."
+        )
     port = os.getenv("LOCAL_PGPORT") or os.getenv("PGPORT") or "5432"
-    dbname = (
-        os.getenv("LOCAL_PGDATABASE")
-        or os.getenv("PGDATABASE")
-        or "cellgemma"
-    )
+    dbname = os.getenv("LOCAL_PGDATABASE") or os.getenv("PGDATABASE") or "cellgemma"
     user = os.getenv("LOCAL_PGUSER") or os.getenv("PGUSER") or "cellgemma_app"
     password = (
         os.getenv("LOCAL_PGPASSWORD")
@@ -78,7 +106,7 @@ def local_connection_kwargs() -> dict[str, Any]:
     if not password:
         raise RuntimeError(
             "Не найден пароль локального PostgreSQL. "
-            "Добавь LOCAL_DATABASE_URL/DATABASE_URL или LOCAL_PGPASSWORD в .env."
+            "Добавь LOCAL_DATABASE_URL/LOCAL_PGPASSWORD в .env."
         )
 
     return {
@@ -88,6 +116,7 @@ def local_connection_kwargs() -> dict[str, Any]:
         "user": user,
         "password": password,
     }
+
 
 
 def supabase_connection_kwargs() -> dict[str, Any]:
@@ -121,89 +150,6 @@ def supabase_connection_kwargs() -> dict[str, Any]:
         "password": password,
         "sslmode": os.getenv("SUPABASE_TEST_SSLMODE", "require"),
     }
-
-
-def split_sql(sql_text: str) -> list[str]:
-    """Split SQL statements while preserving quoted strings, comments and dollar-quoted bodies."""
-    statements: list[str] = []
-    start = 0
-    index = 0
-    state = "normal"
-    dollar_tag: str | None = None
-
-    while index < len(sql_text):
-        char = sql_text[index]
-        nxt = sql_text[index + 1] if index + 1 < len(sql_text) else ""
-
-        if state == "line_comment":
-            if char == "\\n":
-                state = "normal"
-            index += 1
-            continue
-        if state == "block_comment":
-            if char == "*" and nxt == "/":
-                state = "normal"
-                index += 2
-            else:
-                index += 1
-            continue
-        if state in {"single_quote", "double_quote"}:
-            quote = "'" if state == "single_quote" else '"'
-            if char == quote:
-                if nxt == quote:
-                    index += 2
-                    continue
-                state = "normal"
-            elif char == "\\\\" and state == "single_quote":
-                index += 2
-                continue
-            index += 1
-            continue
-        if state == "dollar_quote":
-            if sql_text.startswith(dollar_tag or "", index):
-                index += len(dollar_tag or "")
-                state = "normal"
-                dollar_tag = None
-            else:
-                index += 1
-            continue
-
-        if char == "-" and nxt == "-":
-            state = "line_comment"
-            index += 2
-            continue
-        if char == "/" and nxt == "*":
-            state = "block_comment"
-            index += 2
-            continue
-        if char == "'":
-            state = "single_quote"
-            index += 1
-            continue
-        if char == '"':
-            state = "double_quote"
-            index += 1
-            continue
-        if char == "$":
-            match = re.match(r"\\$[A-Za-z_][A-Za-z0-9_]*\\$|\\$\\$", sql_text[index:])
-            if match:
-                dollar_tag = match.group(0)
-                state = "dollar_quote"
-                index += len(dollar_tag)
-                continue
-        if char == ";":
-            statement = sql_text[start:index].strip()
-            if statement:
-                statements.append(statement)
-            start = index + 1
-        index += 1
-
-    if state in {"single_quote", "double_quote", "block_comment", "dollar_quote"}:
-        raise ValueError(f"Незакрытая SQL-конструкция: {state}")
-    tail = sql_text[start:].strip()
-    if tail:
-        statements.append(tail)
-    return statements
 
 
 def migration_version(path: Path) -> int:
@@ -263,13 +209,14 @@ def apply_migrations(connection: psycopg.Connection[Any]) -> None:
             print(f"  Миграция {path.name}: уже применена")
             continue
 
-        statements = split_sql(content)
-        if not statements:
+        if not content.strip():
             raise RuntimeError(f"Миграция пуста: {path.name}")
 
+        # Send the complete migration as one PostgreSQL simple-query message.
+        # PostgreSQL, not a home-grown semicolon parser, handles dollar-quoted
+        # PL/pgSQL bodies, comments and embedded semicolons.
         with connection.transaction():
-            for statement in statements:
-                connection.execute(statement)
+            connection.execute(content, prepare=False)
             connection.execute(
                 """
                 INSERT INTO cellgemma.schema_migrations
@@ -348,8 +295,8 @@ def main() -> int:
     parser.add_argument(
         "--only",
         choices=("both", "local", "supabase"),
-        default="both",
-        help="Какую базу инициализировать (по умолчанию обе).",
+        default="local",
+        help="Какую базу инициализировать (по умолчанию только локальную).",
     )
     args = parser.parse_args()
 

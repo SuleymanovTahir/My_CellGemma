@@ -37,7 +37,7 @@ def main() -> int:
             "--server.headless=false",
             "--server.enableCORS=true",
             "--server.enableXsrfProtection=true",
-            "--server.maxUploadSize=2048",
+            "--server.maxUploadSize=128",
         ]
     )
     print(f"CellGemma admin: http://127.0.0.1:{port}")
