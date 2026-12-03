@@ -295,6 +295,12 @@ AFTER INSERT OR UPDATE OR DELETE ON cellgemma.dataset_cell_types
 FOR EACH ROW
 EXECUTE FUNCTION cellgemma.invalidate_runs_for_dataset_change();
 
+DROP TRIGGER IF EXISTS trg_invalidate_dataset_qc_checks ON cellgemma.dataset_qc_checks;
+CREATE TRIGGER trg_invalidate_dataset_qc_checks
+AFTER INSERT OR UPDATE OR DELETE ON cellgemma.dataset_qc_checks
+FOR EACH ROW
+EXECUTE FUNCTION cellgemma.invalidate_runs_for_dataset_change();
+
 DROP TRIGGER IF EXISTS trg_invalidate_batch_conditions ON cellgemma.batch_conditions;
 CREATE TRIGGER trg_invalidate_batch_conditions
 AFTER UPDATE OR DELETE ON cellgemma.batch_conditions
