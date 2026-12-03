@@ -1650,6 +1650,57 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
 
             for candidate in candidates:
                 run_id = int(candidate["run_id"])
+                asset_rows = conn.execute(
+                    """
+                    SELECT asset_role, stored_path, sha256, size_bytes
+                    FROM cellgemma.dataset_assets
+                    WHERE dataset_id = %s
+                    ORDER BY asset_id
+                    """,
+                    (candidate["dataset_id"],),
+                ).fetchall()
+                if not asset_rows:
+                    continue
+
+                asset_manifest: list[dict] = []
+                actual_asset_hashes: list[str] = []
+                files_valid = True
+                for asset in asset_rows:
+                    local_path = safe_storage_path(asset["stored_path"])
+                    if (
+                        local_path is None
+                        or not local_path.is_file()
+                        or local_path.stat().st_size != int(asset["size_bytes"])
+                    ):
+                        files_valid = False
+                        break
+                    actual_sha256 = sha256_file(local_path)
+                    if actual_sha256 != str(asset["sha256"]).strip():
+                        files_valid = False
+                        break
+                    actual_asset_hashes.append(actual_sha256)
+                    asset_manifest.append({
+                        "asset_role": asset["asset_role"],
+                        "sha256": actual_sha256,
+                        "size_bytes": int(asset["size_bytes"]),
+                    })
+                if not files_valid:
+                    continue
+                actual_dataset_manifest = hashlib.sha256(
+                    "".join(actual_asset_hashes).encode("utf-8")
+                ).hexdigest()
+                if actual_dataset_manifest != str(candidate["dataset_file_sha256"] or "").strip():
+                    continue
+
+                cell_type_manifest = conn.execute(
+                    """
+                    SELECT cell_type, cell_count, annotation_source, description, metadata
+                    FROM cellgemma.dataset_cell_types
+                    WHERE dataset_id = %s
+                    ORDER BY cell_type
+                    """,
+                    (candidate["dataset_id"],),
+                ).fetchall()
                 model_rows = conn.execute(
                     """
                     SELECT
@@ -1708,13 +1759,16 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                         "batch_mean_global_dataset", "batch_prompt_template_id",
                         "batch_model_name", "batch_model_revision", "batch_decoder_name",
                         "batch_decoder_revision", "batch_decoder_compatibility_status",
-                        "dataset_id", "dataset_file_sha256", "dataset_source_type",
-                        "organism", "tissue", "method_description", "processing_description",
+                        "dataset_id", "dataset_file_sha256", "dataset_metadata",
+                        "dataset_source_type", "organism", "tissue",
+                        "method_description", "processing_description",
                         "normalization_method", "assay", "platform", "pipeline_name",
                         "pipeline_version", "gene_identifier_namespace",
                         "control_sample_available", "control_sample_description",
                     )
                 }
+                run_metadata["dataset_assets"] = asset_manifest
+                run_metadata["dataset_cell_types"] = [dict(row) for row in cell_type_manifest]
                 actual_fingerprint = canonical_result_fingerprint(
                     run_metadata,
                     [dict(row) for row in model_rows],
