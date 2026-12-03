@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parent
 ENV_FILE = ROOT / ".env"
 DATA_DIR = ROOT / "Мои_данные" / "2_Данные_о_клетках_scRNA-seq" / "web_uploads"
 REQUIRED_SCHEMA_VERSION = 4
+MAX_SAMPLE_UPLOAD_BYTES = 512 * 1024 * 1024
 
 
 def local_db_connection() -> psycopg.Connection:
@@ -539,6 +540,23 @@ def page_upload() -> None:
         st.caption("Будет явно сохранено: контрольный образец не предоставлен.")
 
     if st.button("Проверить файлы и сохранить образец", type="primary", use_container_width=True):
+        uploaded_files = (
+            [h5ad_file] if source_mode == "Один файл H5AD" and h5ad_file is not None
+            else [matrix_file, features_file, barcodes_file, annotations_file]
+            if source_mode == "Полный набор 10x" and all(
+                value is not None for value in (matrix_file, features_file, barcodes_file, annotations_file)
+            )
+            else []
+        )
+        total_upload_bytes = sum(int(upload.size) for upload in uploaded_files)
+        if total_upload_bytes > MAX_SAMPLE_UPLOAD_BYTES:
+            st.error(
+                "Суммарный размер файлов образца превышает безопасный лимит "
+                "512 МБ для веб-загрузки. Не загружай большой файл через браузер: "
+                "для крупных матриц нужен отдельный потоковый импорт с диска, "
+                "чтобы не перегрузить память Mac."
+            )
+            return
         if not display_name.strip():
             st.error("Укажи название образца.")
             return
