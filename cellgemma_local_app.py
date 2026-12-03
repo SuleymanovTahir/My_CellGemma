@@ -1654,6 +1654,12 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                       FROM cellgemma.analysis_runs child
                       WHERE child.retry_of_run_id = r.run_id
                   )
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM cellgemma.analysis_runs later
+                      WHERE later.condition_id = r.condition_id
+                        AND later.attempt_number > r.attempt_number
+                  )
                   {filter_sql}
                 ORDER BY r.created_at
                 """,
@@ -1678,15 +1684,19 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                 actual_asset_hashes: list[str] = []
                 files_valid = True
                 for asset in asset_rows:
-                    local_path = safe_storage_path(asset["stored_path"])
-                    if (
-                        local_path is None
-                        or not local_path.is_file()
-                        or local_path.stat().st_size != int(asset["size_bytes"])
-                    ):
+                    try:
+                        local_path = safe_storage_path(asset["stored_path"])
+                        if (
+                            local_path is None
+                            or not local_path.is_file()
+                            or local_path.stat().st_size != int(asset["size_bytes"])
+                        ):
+                            files_valid = False
+                            break
+                        actual_sha256 = sha256_file(local_path)
+                    except (OSError, RuntimeError, ValueError):
                         files_valid = False
                         break
-                    actual_sha256 = sha256_file(local_path)
                     if actual_sha256 != str(asset["sha256"]).strip():
                         files_valid = False
                         break
