@@ -1599,8 +1599,13 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                     r.result_fingerprint,
                     c.exact_prompt_inputs, c.condition_type, c.compound_name_snapshot,
                     c.smiles_snapshot, c.concentration_value, c.concentration_unit,
-                    b.batch_id, b.batch_name, d.dataset_id,
-                    d.display_name AS dataset_name, d.file_sha256 AS dataset_file_sha256,
+                    b.batch_id, b.batch_name, b.shared_parameters AS batch_shared_parameters,
+                    b.mean_global_dataset AS batch_mean_global_dataset,
+                    b.prompt_template_id AS batch_prompt_template_id,
+                    b.model_name AS batch_model_name, b.model_revision AS batch_model_revision,
+                    b.decoder_name AS batch_decoder_name, b.decoder_revision AS batch_decoder_revision,
+                    b.decoder_compatibility_status AS batch_decoder_compatibility_status,
+                    d.dataset_id, d.display_name AS dataset_name, d.file_sha256 AS dataset_file_sha256,
                     d.source_type AS dataset_source_type, d.organism, d.tissue,
                     d.method_description, d.processing_description,
                     d.control_sample_available, d.control_sample_description,
@@ -1684,11 +1689,15 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                         "source_scale", "mean_global_dataset", "decoder_name",
                         "decoder_revision", "exact_prompt_inputs", "condition_type",
                         "compound_name_snapshot", "smiles_snapshot", "concentration_value",
-                        "concentration_unit", "dataset_id", "dataset_file_sha256",
-                        "dataset_source_type", "organism", "tissue", "normalization_method",
-                        "assay", "platform", "pipeline_name", "pipeline_version",
-                        "gene_identifier_namespace", "control_sample_available",
-                        "control_sample_description",
+                        "concentration_unit", "batch_id", "batch_shared_parameters",
+                        "batch_mean_global_dataset", "batch_prompt_template_id",
+                        "batch_model_name", "batch_model_revision", "batch_decoder_name",
+                        "batch_decoder_revision", "batch_decoder_compatibility_status",
+                        "dataset_id", "dataset_file_sha256", "dataset_source_type",
+                        "organism", "tissue", "method_description", "processing_description",
+                        "normalization_method", "assay", "platform", "pipeline_name",
+                        "pipeline_version", "gene_identifier_namespace",
+                        "control_sample_available", "control_sample_description",
                     )
                 }
                 actual_fingerprint = canonical_result_fingerprint(
@@ -1760,6 +1769,18 @@ def build_doctor_docx(
         document.add_paragraph(f"Ткань / источник: {item.get('tissue') or 'не указан'}")
         document.add_paragraph(f"Описание метода лаборатории: {item.get('method_description') or 'не указано'}")
         document.add_paragraph(f"Обработка данных: {item.get('processing_description') or 'не указана'}")
+        document.add_paragraph(f"Assay: {item.get('assay') or 'не указан'}")
+        document.add_paragraph(f"Платформа: {item.get('platform') or 'не указана'}")
+        document.add_paragraph(
+            f"Файл образца SHA-256: {item.get('dataset_file_sha256') or 'не указан'}"
+        )
+        document.add_paragraph(
+            f"Выбор типа клеток: {(item.get('exact_prompt_inputs') or {}).get('selected_cell_type') or 'все типы / не ограничен'}"
+        )
+        document.add_paragraph(
+            f"Контрольная сумма результата повторно сверена при экспорте: "
+            f"{item.get('result_fingerprint_verified_at_read') or 'не подтверждена'}"
+        )
         document.add_paragraph(
             "Контрольный образец: "
             + (
