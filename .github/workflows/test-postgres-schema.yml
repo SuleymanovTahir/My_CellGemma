@@ -61,7 +61,7 @@ jobs:
       - name: Apply all CellGemma migrations
         run: python "скрипты/создать_структуру_баз.py" --only local
 
-      - name: Verify migration ledger and decoder vector columns
+      - name: Verify migration ledger, decoder vector columns and direction-specific ranks
         run: |
           python - <<'PY'
           import os
@@ -80,7 +80,7 @@ jobs:
                       "SELECT version FROM cellgemma.schema_migrations"
                   ).fetchall()
               }
-              assert versions == {1, 2}, f"Unexpected migration versions: {versions}"
+              assert versions == {1, 2, 3}, f"Unexpected migration versions: {versions}"
 
               columns = {
                   row[0]
@@ -109,6 +109,99 @@ jobs:
               missing = required - columns
               assert not missing, f"Missing decoder_gene_values columns: {sorted(missing)}"
 
+              dataset_id = connection.execute(
+                  """
+                  INSERT INTO cellgemma.datasets (display_name, source_type)
+                  VALUES ('CI direction-rank fixture', 'synthetic')
+                  RETURNING dataset_id
+                  """
+              ).fetchone()[0]
+              batch_id = connection.execute(
+                  """
+                  INSERT INTO cellgemma.analysis_batches (dataset_id, batch_name)
+                  VALUES (%s, 'CI direction-rank fixture')
+                  RETURNING batch_id
+                  """,
+                  (dataset_id,),
+              ).fetchone()[0]
+              condition_id = connection.execute(
+                  """
+                  INSERT INTO cellgemma.batch_conditions (batch_id, condition_type)
+                  VALUES (%s, 'untreated_control')
+                  RETURNING condition_id
+                  """,
+                  (batch_id,),
+              ).fetchone()[0]
+              run_id = connection.execute(
+                  """
+                  INSERT INTO cellgemma.analysis_runs (condition_id)
+                  VALUES (%s)
+                  RETURNING run_id
+                  """,
+                  (condition_id,),
+              ).fetchone()[0]
+              gene_ids = [
+                  row[0]
+                  for row in connection.execute(
+                      """
+                      INSERT INTO cellgemma.genes (species, gene_symbol)
+                      VALUES ('human', 'CI_POS'), ('human', 'CI_NEG'), ('human', 'CI_DUP')
+                      RETURNING gene_id
+                      """
+                  ).fetchall()
+              ]
+
+              # Rank 1 is valid once in each independent direction (+ and -).
+              connection.execute(
+                  """
+                  INSERT INTO cellgemma.gene_results
+                      (run_id, gene_id, model_rank, model_sign)
+                  VALUES (%s, %s, 1, '+'), (%s, %s, 1, '-')
+                  """,
+                  (run_id, gene_ids[0], run_id, gene_ids[1]),
+              )
+              connection.execute(
+                  """
+                  INSERT INTO cellgemma.decoder_gene_values
+                      (run_id, gene_id, vector_position, was_in_model_output, model_rank, model_sign)
+                  VALUES (%s, %s, 1, TRUE, 1, '+'), (%s, %s, 2, TRUE, 1, '-')
+                  """,
+                  (run_id, gene_ids[0], run_id, gene_ids[1]),
+              )
+
+              # Reusing rank 1 within the same direction must still be rejected.
+              try:
+                  with connection.transaction():
+                      connection.execute(
+                          """
+                          INSERT INTO cellgemma.gene_results
+                              (run_id, gene_id, model_rank, model_sign)
+                          VALUES (%s, %s, 1, '+')
+                          """,
+                          (run_id, gene_ids[2]),
+                      )
+              except psycopg.errors.UniqueViolation:
+                  pass
+              else:
+                  raise AssertionError("gene_results accepted a duplicate rank in the same direction")
+
+              try:
+                  with connection.transaction():
+                      connection.execute(
+                          """
+                          INSERT INTO cellgemma.decoder_gene_values
+                              (run_id, gene_id, vector_position, was_in_model_output, model_rank, model_sign)
+                          VALUES (%s, %s, 3, TRUE, 1, '+')
+                          """,
+                          (run_id, gene_ids[2]),
+                      )
+              except psycopg.errors.UniqueViolation:
+                  pass
+              else:
+                  raise AssertionError("decoder_gene_values accepted a duplicate rank in the same direction")
+
+              connection.rollback()
+
           print("CellGemma schema migration test: SUCCESS")
-          print("Migrations 1 and 2 applied and decoder vector columns verified.")
+          print("Migrations 1–3 applied; decoder vector columns and direction-specific ranks verified.")
           PY
