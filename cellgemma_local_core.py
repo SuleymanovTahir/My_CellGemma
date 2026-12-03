@@ -242,7 +242,11 @@ def validate_cell_annotations(
     cell_type_column: str,
     expected_barcodes: list[str],
 ) -> dict[str, Any]:
+    if not barcode_column or not cell_type_column or barcode_column == cell_type_column:
+        raise ValueError("Колонки barcode и типа клетки должны быть выбраны и должны отличаться.")
     frame = read_annotation_frame(data, filename)
+    if frame.empty or len(frame.columns) == 0:
+        raise ValueError("Таблица аннотаций пустая или не содержит колонок.")
     for column in (barcode_column, cell_type_column):
         if column not in frame.columns:
             raise ValueError(f"В таблице аннотаций не найдена колонка «{column}».")
