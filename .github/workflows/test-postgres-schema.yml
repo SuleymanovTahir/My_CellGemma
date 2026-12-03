@@ -80,7 +80,7 @@ jobs:
                       "SELECT version FROM cellgemma.schema_migrations"
                   ).fetchall()
               }
-              assert versions == {1, 2, 3}, f"Unexpected migration versions: {versions}"
+              assert versions == {1, 2, 3, 4}, f"Unexpected migration versions: {versions}"
 
               columns = {
                   row[0]
@@ -109,6 +109,60 @@ jobs:
               missing = required - columns
               assert not missing, f"Missing decoder_gene_values columns: {sorted(missing)}"
 
+              dataset_columns = {
+                  row[0]
+                  for row in connection.execute(
+                      """
+                      SELECT column_name
+                      FROM information_schema.columns
+                      WHERE table_schema = 'cellgemma'
+                        AND table_name = 'datasets'
+                      """
+                  ).fetchall()
+              }
+              assert {
+                  "method_description",
+                  "processing_description",
+                  "control_sample_available",
+                  "control_sample_description",
+                  "validation_status",
+              } <= dataset_columns, "Missing dataset intake metadata columns"
+
+              run_columns = {
+                  row[0]
+                  for row in connection.execute(
+                      """
+                      SELECT column_name
+                      FROM information_schema.columns
+                      WHERE table_schema = 'cellgemma'
+                        AND table_name = 'analysis_runs'
+                      """
+                  ).fetchall()
+              }
+              assert {"input_tokens", "attempt_kind", "attempt_reason", "admin_note"} <= run_columns, (
+                  "Missing per-attempt token accounting columns"
+              )
+
+              required_tables = {
+                  "dataset_assets",
+                  "dataset_cell_types",
+                  "dataset_qc_checks",
+                  "analysis_run_validations",
+              }
+              actual_new_tables = {
+                  row[0]
+                  for row in connection.execute(
+                      """
+                      SELECT table_name
+                      FROM information_schema.tables
+                      WHERE table_schema = 'cellgemma'
+                      """
+                  ).fetchall()
+              }
+              assert required_tables <= actual_new_tables, (
+                  f"Missing admin tables: {sorted(required_tables - actual_new_tables)}"
+              )
+
               dataset_id = connection.execute(
                   """
                   INSERT INTO cellgemma.datasets (display_name, source_type)
@@ -116,6 +170,34 @@ jobs:
                   RETURNING dataset_id
                   """
               ).fetchone()[0]
+              connection.execute(
+                  """
+                  INSERT INTO cellgemma.dataset_assets (
+                      dataset_id, asset_role, original_filename, stored_path,
+                      sha256, size_bytes, validation_status
+                  )
+                  VALUES (%s, 'h5ad', 'fixture.h5ad', '/tmp/fixture.h5ad',
+                          repeat('a', 64), 10, 'passed')
+                  """,
+                  (dataset_id,),
+              )
+              connection.execute(
+                  """
+                  INSERT INTO cellgemma.dataset_cell_types
+                      (dataset_id, cell_type, cell_count, annotation_source)
+                  VALUES (%s, 'CI cell type', 2, 'test')
+                  """,
+                  (dataset_id,),
+              )
+              connection.execute(
+                  """
+                  INSERT INTO cellgemma.dataset_qc_checks
+                      (dataset_id, check_name, status, details)
+                  VALUES (%s, 'CI intake check', 'passed', '{}'::jsonb)
+                  """,
+                  (dataset_id,),
+              )
+
               batch_id = connection.execute(
                   """
                   INSERT INTO cellgemma.analysis_batches (dataset_id, batch_name)
@@ -140,6 +222,24 @@ jobs:
                   """,
                   (condition_id,),
               ).fetchone()[0]
+              connection.execute(
+                  """
+                  INSERT INTO cellgemma.analysis_run_validations
+                      (run_id, validation_kind, validation_round, status, validator_version)
+                  VALUES
+                      (%s, 'parser_consistency', 1, 'passed', 'ci'),
+                      (%s, 'parser_consistency', 2, 'passed', 'ci'),
+                      (%s, 'decoder_consistency', 1, 'passed', 'ci'),
+                      (%s, 'decoder_consistency', 2, 'passed', 'ci')
+                  """,
+                  (run_id, run_id, run_id, run_id),
+              )
+              validation_count = connection.execute(
+                  "SELECT COUNT(*) FROM cellgemma.analysis_run_validations WHERE run_id = %s AND status = 'passed'",
+                  (run_id,),
+              ).fetchone()[0]
+              assert validation_count == 4, f"Expected four passed validations, got {validation_count}"
+
               gene_ids = [
                   row[0]
                   for row in connection.execute(
@@ -203,5 +303,5 @@ jobs:
               connection.rollback()
 
           print("CellGemma schema migration test: SUCCESS")
-          print("Migrations 1–3 applied; decoder vector columns and direction-specific ranks verified.")
+          print("Migrations 1–4 applied; intake metadata, file inventory, validation ledger, token accounting and direction-specific ranks verified.")
           PY

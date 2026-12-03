@@ -39,6 +39,10 @@ EXPECTED_TABLES = {
     "analysis_events",
     "analysis_errors",
     "analysis_artifacts",
+    "dataset_assets",
+    "dataset_cell_types",
+    "dataset_qc_checks",
+    "analysis_run_validations",
 }
 
 

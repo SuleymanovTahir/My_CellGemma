@@ -2,6 +2,8 @@ anndata
 h5py
 numpy
 scipy
+pandas>=2.2,<4
+streamlit>=1.41,<2
 pypdf
 python-docx
 openpyxl
