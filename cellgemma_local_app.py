@@ -661,8 +661,8 @@ def page_upload() -> None:
                 else:
                     if any(item is None for item in (matrix_file, features_file, barcodes_file, annotations_file)):
                         raise ValueError("Для 10x загрузи matrix.mtx, features.tsv, barcodes.tsv и таблицу аннотаций.")
-                    if not barcode_column or not cell_type_column:
-                        raise ValueError("Выбери в таблице аннотаций колонки barcode и тип клетки.")
+                    if not barcode_column or not cell_type_column or barcode_column == cell_type_column:
+                        raise ValueError("Выбери две разные колонки: одну для barcode, другую для типа клетки.")
                     progress.progress(10, text="Проверка размеров и структуры файлов 10x")
                     matrix_info, annotation_info, cell_types, assets = parse_upload_for_10x(
                         matrix_file, features_file, barcodes_file, annotations_file,
@@ -1460,7 +1460,7 @@ def fetch_verified_runs(batch_id: int | None = None) -> list[dict]:
                 run_metadata = {
                     key: candidate.get(key)
                     for key in (
-                        "run_id", "condition_id", "attempt_number", "retry_of_run_id",
+                        "run_id", "condition_id", "attempt_number", "retry_of_run_id", "input_tokens",
                         "status", "is_complete", "finish_reason",
                         "response_validation_status", "numeric_reconstruction_status",
                         "decoder_compatibility_status", "model_name", "model_revision",
@@ -1660,6 +1660,8 @@ def page_compare_export() -> None:
     signatures = {
         (
             row["dataset_id"],
+            row.get("dataset_file_sha256"),
+            (row.get("exact_prompt_inputs") or {}).get("selected_cell_type"),
             row["source_fingerprint"],
             row["source_scale"],
             row["mean_global_dataset"],
