@@ -362,7 +362,7 @@ def main() -> int:
         "--only",
         choices=("both", "local", "supabase"),
         default="local",
-        help="Какую базу инициализировать (по умолчанию обе).",
+        help="Какую базу инициализировать (по умолчанию только локальную).",
     )
     args = parser.parse_args()
 
