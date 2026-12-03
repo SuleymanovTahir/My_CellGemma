@@ -1021,7 +1021,6 @@ def page_history() -> None:
                 used_in_conditions = query_one(
                     """
                     SELECT COUNT(*) AS n
-                    FROM cellgemma.batch_conditions
                     FROM cellgemma.analysis_batches b
                     JOIN cellgemma.batch_conditions c USING (batch_id)
                     WHERE b.dataset_id = %s
