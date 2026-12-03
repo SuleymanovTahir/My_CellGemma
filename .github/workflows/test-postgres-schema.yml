@@ -359,5 +359,5 @@ jobs:
               connection.rollback()
 
           print("CellGemma schema migration test: SUCCESS")
-          print("Migrations 1–4 applied; intake metadata, file inventory, validation ledger, token accounting and direction-specific ranks verified.")
+          print("Migrations 1–6 applied; intake metadata, result invalidation, audit history and direction-specific ranks verified.")
           PY
